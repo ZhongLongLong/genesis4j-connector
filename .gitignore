@@ -1,0 +1,9 @@
+/target/
+/.idea/
+*.iml
+/application.yml
+/config/
+/work/
+*.log
+*.dpapi
+.DS_Store

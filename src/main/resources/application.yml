@@ -1,0 +1,13 @@
+spring:
+  application:
+    name: genesis4j-connector
+  main:
+    web-application-type: none
+    banner-mode: off
+    log-startup-info: false
+connector:
+  work-dir: ./work
+  poll-interval: 5s
+  genesis:
+    mode: GATEWAY
+    timeout: 120s
