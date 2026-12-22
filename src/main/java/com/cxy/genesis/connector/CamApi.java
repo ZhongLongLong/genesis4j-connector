@@ -13,8 +13,7 @@ import static com.cxy.genesis.connector.Json.*;
 import static java.net.http.HttpRequest.BodyPublishers.*;
 
 final class CamApi {
-    private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final HttpClient client;
     private final String base;
     private final Station station;
     private final Device device;
@@ -22,12 +21,17 @@ final class CamApi {
     private Instant renewAt = Instant.MIN;
 
     CamApi(Station station, Device device) {
+        var builder = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER);
+        if (station.lanDemo()) builder.proxy(HttpClient.Builder.NO_PROXY);
+        client = builder.build();
         this.station = station;
         this.device = device;
         base = station.apiBase().toString().replaceFirst("/$", "");
     }
 
     Device activate(String activationCode) throws Exception {
+        check(!station.lanDemo(), "LAN_DEMO_DISABLED_ACTIVATION");
         var answer = auth("/activate", station.identity().put("activationCode", activationCode));
         station.identity().properties().forEach(e ->
                 check(e.getValue().equals(answer.get(e.getKey())), "DEVICE_BINDING_MISMATCH"));
@@ -68,11 +72,12 @@ final class CamApi {
         String rejected = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             if (Thread.interrupted()) throw new InterruptedException();
-            String current = bearer(rejected);
-            var request = builder.setHeader("Authorization", "Bearer " + current).build();
+            String current = station.lanDemo() ? null : bearer(rejected);
+            if (current != null) builder.setHeader("Authorization", "Bearer " + current);
+            var request = builder.build();
             var response = client.send(request, HttpResponse.BodyHandlers.ofByteArray());
             if (response.statusCode() == 204 && mayBeEmpty) return null;
-            if (response.statusCode() != 401) return decode(response);
+            if (station.lanDemo() || response.statusCode() != 401) return decode(response);
             rejected = current;
         }
         throw new Fault("DEVICE_UNAUTHORIZED");

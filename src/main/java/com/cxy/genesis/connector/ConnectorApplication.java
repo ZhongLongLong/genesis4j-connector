@@ -32,6 +32,7 @@ public class ConnectorApplication {
         check(modes.size() <= 1, "CHOOSE_ONE_MODE");
         boolean offline = args.containsOption("probe") || args.containsOption("read");
         station.validate(!offline);
+        check(!station.lanDemo() || !args.containsOption("activate"), "LAN_DEMO_DISABLED_ACTIVATION");
         Files.createDirectories(station.root());
         try (var channel = FileChannel.open(station.root().resolve("station.lock"), StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE); var lock = channel.tryLock()) {
@@ -42,7 +43,8 @@ public class ConnectorApplication {
             } else if (offline) {
                 local(station, args);
             } else {
-                CamApi api = new CamApi(station, Device.load(station));
+                if (station.lanDemo()) log.warn("局域网演示模式，明文传输，不使用设备凭据 {}", station.apiBase());
+                CamApi api = new CamApi(station, station.lanDemo() ? null : Device.load(station));
                 new Poller(station, api).serve(args.containsOption("once"));
             }
         }

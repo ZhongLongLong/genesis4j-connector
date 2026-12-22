@@ -24,6 +24,18 @@ java -jar .\genesis4j-connector-0.1.0.jar --read --job=demo_a --step=pcs
 
 `demo_a/pcs` 只是示例，按实际工程名替换。两条命令均无需主平台和激活码。成功时在 `work-dir/local-*/` 得到 `manifest.json` 及本次 INFO 文件。失败也保留已产生的文件供对照。先核对实际库、Step、外框、内槽、基准点、非对称焊盘、顶底铜、孔表和孔位。请勿直接把钻孔参考图当作生产钻孔层。
 
+### 局域网联调（可选）
+
+仅在隔离的演示网络，配合已限定本机来源 IP 的 AI 演示服务使用。用 JDK 21 在 IDE 中运行 `com.cxy.genesis.connector.ConnectorApplication`，保留上一步读通的 `connector.genesis` 配置，覆盖以下运行参数。示例中需替换 AI 主机地址，双方设备标识和库必须一致。
+
+```text
+--connector.lan-demo=true
+--connector.api-base=http://192.168.1.10:20010/api/ai/genesis-demo/v1
+--connector.work-dir=C:/cam-demo/work
+```
+
+常驻运行时去掉 `--probe`、`--read`、`--once` 和 `--activate`。确认出现工作站已登记，再从硬板页面发起一次新任务，用任务 ID 对照本机目录和图层响应。此模式只接受 192.168 网段或 127.0.0.1 的演示接口，直接使用明文 HTTP，不调用设备激活、令牌或 DPAPI。演示结束后停止进程，恢复原工作目录和 HTTPS 配置，移除联调参数。默认设备认证流程如下。
+
 ## 2　接入主平台
 
 1. 由管理员在主平台登记设备、现场、工作站、可读工程库和操作权限，生成一次性激活码。将分配的 `id/site-id/station-id/library-ids`、`entry-ref` 及真实 HTTPS `api-base` 写入 `application.yml`。示例域名不能用于联网。

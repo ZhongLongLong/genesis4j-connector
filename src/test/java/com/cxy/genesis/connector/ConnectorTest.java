@@ -43,7 +43,7 @@ class ConnectorTest {
         var genesis = new Station.Genesis(verify ? Station.Mode.SCRIPT : Station.Mode.GATEWAY,
                 "cam", command, "demo@ws.0", Duration.ofSeconds(8));
         station = new Station("C-01","S-01","WS-01", List.of("LIB-A"),
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), root, Duration.ofSeconds(5), genesis);
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort()), root, Duration.ofSeconds(5), genesis, false);
         api = new CamApi(station, new Device("client", "test-only"));
     }
 
@@ -86,7 +86,11 @@ class ConnectorTest {
                 send(exchange,200,object().put("accessToken","test-" + tokens.incrementAndGet()).put("expiresIn",1800));
                 return;
             }
-            assertEquals("Bearer test-" + tokens.get(), auth);
+            if (station.lanDemo()) {
+                assertNull(auth);
+                assertTrue(path.startsWith("/api/ai/genesis-demo/v1/"));
+                path = path.substring("/api/ai/genesis-demo/v1".length());
+            } else assertEquals("Bearer test-" + tokens.get(), auth);
             if (deny || tokens.get() == 1) {
                 send(exchange,401,object());
                 return;
@@ -148,6 +152,31 @@ class ConnectorTest {
         byte[] bytes = JSON.writeValueAsBytes(response);
         x.sendResponseHeaders(code,bytes.length);
         x.getResponseBody().write(bytes);
+    }
+
+    private Station demo(String url) {
+        return new Station(station.id(),station.siteId(),station.stationId(),station.libraryIds(),
+                URI.create(url),root,station.pollInterval(),station.genesis(),true);
+    }
+
+    @Test void lanDemoDoesNotUseDeviceOrTokenAndUploads() throws Exception {
+        station = demo(station.apiBase()+"/api/ai/genesis-demo/v1");
+        assertThrows(Fault.class, () -> ConnectorApplication.start(station, new DefaultApplicationArguments("--activate")));
+        ConnectorApplication.start(station, new DefaultApplicationArguments("--once"));
+        assertEquals(0,tokens.get());
+        assertEquals("SUCCEEDED",reported.path("status").asText());
+        assertEquals(8, checksums.size());
+        assertFalse(Files.exists(root.resolve("device.dpapi")));
+    }
+
+    @Test void lanDemoIsLimitedToLocalDemoEndpoint() {
+        String url = "http://192.168.1.10:20010/api/ai/genesis-demo/v1";
+        demo(url).validate(true);
+        for (String other : List.of(url.replace("192.168.1.10","example.org"),
+                url.replace("192.168.1.10","203.0.113.1"),url+"/activate",url+"?q=1",
+                url.replace("genesis-demo","other"),url.replace("http:","https:"))) {
+            assertThrows(Fault.class, () -> demo(other).validate(true));
+        }
     }
 
     @Test void simulateGatewayAndRecoverLostReceipt() throws Exception {

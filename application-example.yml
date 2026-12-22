@@ -4,6 +4,8 @@ connector:
   site-id: SITE-01
   station-id: WS-01
   library-ids: [LIB-A]
+  # 隔离局域网实机联调才设为 true，另用独立 work-dir，且不执行 --activate
+  lan-demo: false
   api-base: https://saas.example.com/integration/cam/v1
   work-dir: D:/zyiip-connector/work
   poll-interval: 5s

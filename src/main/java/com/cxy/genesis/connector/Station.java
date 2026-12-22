@@ -12,7 +12,7 @@ import static com.cxy.genesis.connector.Json.*;
 
 @ConfigurationProperties("connector")
 record Station(String id, String siteId, String stationId, List<String> libraryIds, URI apiBase,
-               Path workDir, Duration pollInterval, Genesis genesis) {
+               Path workDir, Duration pollInterval, Genesis genesis, boolean lanDemo) {
     enum Mode { SCRIPT, GATEWAY }
     record Genesis(Mode mode, String entryRef, List<String> command, String session, Duration timeout) {}
 
@@ -31,6 +31,12 @@ record Station(String id, String siteId, String stationId, List<String> libraryI
             Json.id(siteId);
             Json.id(stationId);
             Json.id(genesis.entryRef);
+            if (lanDemo) {
+                check(apiBase != null && apiBase.getHost() != null
+                        && apiBase.toString().matches("http://(?:192\\.168\\.\\d{1,3}\\.\\d{1,3}|127\\.0\\.0\\.1):\\d{1,5}/api/ai/genesis-demo/v1/?")
+                        && apiBase.getPort() > 0 && apiBase.getPort() <= 65535, "CONFIGURE_LAN_DEMO_API_BASE");
+                return;
+            }
             check(apiBase != null && "https".equalsIgnoreCase(apiBase.getScheme()) && apiBase.getHost() != null
                     && apiBase.getUserInfo() == null && apiBase.getQuery() == null && apiBase.getFragment() == null
                     && !apiBase.getHost().endsWith(".example.com"), "CONFIGURE_HTTPS_API_BASE");
