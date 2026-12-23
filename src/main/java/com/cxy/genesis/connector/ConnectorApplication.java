@@ -28,9 +28,9 @@ public class ConnectorApplication {
     }
 
     static void start(Station station, ApplicationArguments args) throws Exception {
-        var modes = List.of("activate","probe","read","once").stream().filter(args::containsOption).toList();
+        var modes = List.of("activate","probe","read","preview","once").stream().filter(args::containsOption).toList();
         check(modes.size() <= 1, "CHOOSE_ONE_MODE");
-        boolean offline = args.containsOption("probe") || args.containsOption("read");
+        boolean offline = args.containsOption("probe") || args.containsOption("read") || args.containsOption("preview");
         station.validate(!offline);
         check(!station.lanDemo() || !args.containsOption("activate"), "LAN_DEMO_DISABLED_ACTIVATION");
         Files.createDirectories(station.root());
@@ -56,7 +56,8 @@ public class ConnectorApplication {
         log.info("本地探测 {}", status);
         check(Poller.ready(status), "CAM_SESSION_UNAVAILABLE");
         if (args.containsOption("probe")) return;
-        var task = object().put("operation", "READ_PCS").put("taskId", "local").put("attemptNo", 1);
+        boolean preview = args.containsOption("preview");
+        var task = object().put("operation", preview ? Task.PREVIEW : "READ_PCS").put("taskId", "local").put("attemptNo", 1);
         check(status.path("operations").valueStream().anyMatch(task.path("operation")::equals), "CAM_OPERATION_NOT_SUPPORTED");
         var target = task.putObject("target");
         for (String name : List.of("job","step")) {
@@ -66,13 +67,15 @@ public class ConnectorApplication {
         }
         check(s.libraryIds().size() == 1, "LOCAL_READ_ONE_LIBRARY_ONLY");
         target.put("libraryId", s.libraryIds().getFirst()).put("productCode", target.path("job").asText());
-        task.putArray("requiredOutputs").add("PROFILE").add("DATUM").add("MATRIX")
+        if (preview) task.set("requiredOutputs", JSON.valueToTree(Task.PREVIEW_OUTPUTS));
+        else task.putArray("requiredOutputs").add("PROFILE").add("DATUM").add("MATRIX")
                 .add("TOP_COPPER").add("DRILL").add("LAYER_SET");
-        var dir = Files.createTempDirectory(s.root(), "local-");
+        var dir = Files.createTempDirectory(s.root(), preview ? "preview-" : "local-");
         log.info("本地试读目录 {}", dir);
         var output = cam.execute(dir, task);
         CamExport.validate(new Task(task), dir, output);
         save(dir.resolve("manifest.json"), JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(output));
-        log.info("本地试读通过，共 {} 份文件，未上传", output.path("files").size());
+        if (preview) log.info("仅供预览，未上传，提示 {}", output.path("warnings"));
+        else log.info("本地试读通过，共 {} 份文件，未上传", output.path("files").size());
     }
 }

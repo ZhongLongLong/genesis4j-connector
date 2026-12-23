@@ -27,14 +27,15 @@ final class Cam {
                         .filter(s -> s.matches("[\\w.-]+@[\\w.-]+")).toList();
                 boolean ready = config.session() != null && sessions.contains(config.session());
                 status = object().put("sessionReady", ready).put("seatStatus", "UNKNOWN").putPOJO("sessions", sessions);
-                status.putArray("operations").add("READ_PCS");
+                status.putArray("operations").add("READ_PCS").add(Task.PREVIEW);
             } else {
                 status = script(dir, object().put("operation", "PROBE"));
                 status.retain("sessionReady", "seatAvailable", "operations", "build");
             }
             var ops = status.path("operations");
             check(ops.isArray() && !ops.isEmpty(), "CAM_NO_OPERATION");
-            ops.forEach(op -> check(Set.of("READ_PCS", "VERIFY_PANEL").contains(op.asText()), "CAM_BAD_OPERATION"));
+            if (config.mode() == Station.Mode.SCRIPT)
+                ops.forEach(op -> check(Set.of("READ_PCS", "VERIFY_PANEL").contains(op.asText()), "CAM_BAD_OPERATION"));
             return status;
         } finally {
             // 探测目录由本进程新建，只有约定的探测文件。
@@ -46,14 +47,16 @@ final class Cam {
     ObjectNode execute(Path dir, ObjectNode task) throws Exception {
         ObjectNode req = task.deepCopy().retain("taskId", "attemptNo", "operation", "target", "requiredOutputs",
                 "planId", "camSnapshotIds", "placementRef", "placements", "traceId");
-        if ("READ_PCS".equals(req.path("operation").asText())) {
+        boolean preview = new Task(req).preview();
+        check(!preview || config.mode() == Station.Mode.GATEWAY, "CAM_OPERATION_NOT_SUPPORTED");
+        if (preview || "READ_PCS".equals(req.path("operation").asText())) {
             req.remove(List.of("planId", "camSnapshotIds", "placementRef", "placements"));
             ((ObjectNode) req.get("target")).retain("libraryId", "job", "step", "productCode");
         } else {
             req.remove(List.of("target", "requiredOutputs"));
         }
         if (config.mode() == Station.Mode.GATEWAY) {
-            check("READ_PCS".equals(req.path("operation").asText()), "CAM_OPERATION_NOT_SUPPORTED");
+            check(preview || "READ_PCS".equals(req.path("operation").asText()), "CAM_OPERATION_NOT_SUPPORTED");
             check(config.session() != null && config.session().matches("[\\w.-]+@[\\w.-]+"), "CAM_SESSION_UNAVAILABLE");
             return new Gateway(this, dir, config.session()).read(req);
         }

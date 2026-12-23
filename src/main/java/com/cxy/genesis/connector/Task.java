@@ -5,10 +5,18 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import java.time.*;
 import java.util.Set;
+import java.util.List;
 
 import static com.cxy.genesis.connector.Json.*;
 
 record Task(ObjectNode data) {
+    static final String PREVIEW = "PREVIEW_PCS";
+    static final List<String> PREVIEW_OUTPUTS = List.of("DATUM","MATRIX","LAYER_SET");
+
+    boolean preview() {
+        return PREVIEW.equals(data.path("operation").asText());
+    }
+
     private static final Set<String> OUTPUTS = Set.of("PROFILE","DATUM","MATRIX","TOP_COPPER",
             "DRILL","LAYER_SET","SOURCE_INSTANCES");
 
@@ -44,15 +52,17 @@ record Task(ObjectNode data) {
             check(data.path("camSnapshotIds").isArray() && !data.path("camSnapshotIds").isEmpty(), "CAM_NO_SNAPSHOTS");
             data.path("camSnapshotIds").forEach(ref -> id(ref.asText()));
         } else {
-            check("READ_PCS".equals(required(data, "operation")), "CAM_OPERATION_NOT_SUPPORTED");
+            check(preview() ? station.genesis().mode() == Station.Mode.GATEWAY
+                    : "READ_PCS".equals(required(data, "operation")), "CAM_OPERATION_NOT_SUPPORTED");
             var target = data.path("target");
             check(station.libraryIds().contains(required(target, "libraryId")), "CAM_LIBRARY_FORBIDDEN");
             id(required(target, "job"));
             id(required(target, "step"));
-            required(target, "productCode");
+            if (!preview()) required(target, "productCode");
             var outputs = data.path("requiredOutputs");
             check(outputs.isArray() && !outputs.isEmpty(), "CAM_OUTPUTS_REQUIRED");
-            outputs.forEach(out -> check(OUTPUTS.contains(out.asText()), "CAM_UNSUPPORTED_OUTPUT"));
+            outputs.forEach(out -> check(preview() ? PREVIEW_OUTPUTS.contains(out.asText()) :
+                    OUTPUTS.contains(out.asText()), "CAM_UNSUPPORTED_OUTPUT"));
         }
     }
 

@@ -23,6 +23,29 @@ public class FakeGenesis {
         String name = args[1].split(",")[1].split("=")[1];
         String query = args[1].split("units=mm,args= ")[1];
         String content = switch (query) {
+            case "-t matrix -e original/matrix" -> """
+                set gCOLstep_name = ('raw')
+                set gROWname = ('cmp' 'drl' 'sld' 'unused')
+                set gROWcontext = (misc misc misc misc)
+                set gROWlayer_type = (signal signal signal signal)
+                set gROWpolarity = (positive positive positive positive)
+                set gROWside = (none none none none)
+                """;
+            case "-t step -e original/raw" -> """
+                set gDATUMx = 1
+                set gDATUMy = 2
+                set gLAYERS_LIST = ('sld' 'cmp' 'drl')
+                """;
+            case "-t step -e original/raw -d PROF" -> "### Step profile data - raw ###\n";
+            case "-t job -e original -d SYMBOLS_LIST" -> "set gSYMBOLS_LIST = ('custom1' 'unused')\n";
+            case "-t symbol -e original/custom1 -d FEATURES" -> "#P 0 0 r100 P 0 0 N\n";
+            case "-t layer -e original/raw/cmp -d FEATURES", "-t layer -e original/raw/sld -d FEATURES",
+                 "-t layer -e original/raw/drl -d FEATURES" -> """
+                #L 0 0 3 0 r100 P 11
+                #L 0 2 3 2 r100 P 11
+                #L 3 0 3 2 r100 P 11
+                #L 0 2 0 0 r100 P 11
+                """ + (query.contains("/cmp ") ? "#P 1 1 custom1 P 0 0 N\n" : "");
             case "-t matrix -e sample/matrix" -> """
                 set gCOLstep_name = ('pcs')
                 set gROWname = ('top' 'bot' 'drill')

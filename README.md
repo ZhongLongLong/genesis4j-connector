@@ -1,5 +1,17 @@
 # genesis4j-connector
 
+## 原始工程预览
+
+在已配置本机 Gateway 的项目根目录，从 IDEA 运行 `ConnectorApplication`。将以下内容填入程序参数，工作目录与常驻进程分开。
+
+```text
+--spring.profiles.active=genesis-lan --preview --job=gc2432533a0 --step=raw --connector.work-dir=./work/preview-check
+```
+
+`--preview` 是单次本地只读操作，不领任务、不上传、不写回 Genesis。成功后查看工作目录中的 `preview-*/manifest.json` 和对应 INFO 文件。若配置未使用本机 genesis-lan profile，保留自己的 Gateway 连接参数即可。切换为 `--read` 执行原生产试读。两种模式互斥，生产失败不会自动切换到预览。
+
+在线预览由 Mac 单独下发 `PREVIEW_PCS`，只支持 GATEWAY。原 `READ_PCS` 及 SCRIPT 流程保持生产约束。联调前请阅读 [Mac 端预览接口说明](PREVIEW.md)。
+
 客户工作站上的硬板拼板连接器，采用 Java 21、Spring Boot 3.5.12。进程不监听业务端口，主动向主平台请求任务，每个工作目录串行处理一条任务。浏览器退出不影响运行。
 
 **联调范围**　已实现连接器端及离线模拟测试。首次上机先用下列两条本地命令核对 Genesis 10。真实网关响应、INFO 格式、工程库授权和 Windows 凭据保护要在客户机验证。在线流程还需主平台实现下方接口。此包不含 JRE、Genesis、客户图纸或账号。

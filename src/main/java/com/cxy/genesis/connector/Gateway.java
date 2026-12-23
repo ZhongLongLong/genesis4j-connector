@@ -37,8 +37,9 @@ final class Gateway {
                 .put("job", job).put("step", step).put("sourceUnit", "mm");
         actual.putArray("datumMm").add(x).add(y);
         info("profile", "-t step -e " + entity + " -d PROF", "PROFILE");
-
-        for (var layer : layers(matrix)) {
+        boolean preview = new Task(request).preview();
+        var layers = preview ? RawPreview.layers(matrix, meta) : layers(matrix);
+        for (var layer : layers) {
             String name = required(layer, "layerId");
             int i = layer.path("sequence").asInt() - 1;
             String arg = "-t layer -e " + entity + "/" + name;
@@ -46,6 +47,7 @@ final class Gateway {
             info("layer-" + i, arg + " -d FEATURES", role).setAll(layer);
             if (role.equals("DRILL")) info("tools-" + i, arg + " -d TOOL", "TOOL").put("forLayer", name);
         }
+        if (preview) RawPreview.complete(this, job, dir, export);
         var instances = export.putArray("sourceInstances");
         for (int i = 0; i < meta.getOrDefault("gSRstep", List.of()).size(); i++) {
             var row = instances.addObject().put("step", at(meta, "gSRstep", i)).put("mirror", at(meta, "gSRmirror", i));
@@ -97,7 +99,13 @@ final class Gateway {
         return result;
     }
 
-    private ObjectNode info(String name, String query, String role) throws Exception {
+    ObjectNode info(String name, String query, String role) throws Exception {
+        Path path = query(name, query, role);
+        return export.withArray("files").addObject().put("role", role).put("file", path.getFileName().toString())
+                .put("unit", "mm").put("format", "GENESIS_INFO");
+    }
+
+    Path query(String name, String query, String role) throws Exception {
         Path path = dir.resolve(name + ".info");
         String dest = path.toString().replace('\\','/');
         check(dest.matches("(?:[A-Za-z]:)?/[a-zA-Z0-9_./-]+"), "CAM_UNSAFE_WORK_DIR");
@@ -105,8 +113,7 @@ final class Gateway {
         String status = cam.run(dir, session, "COM info,out_file=" + dest + ",write_mode=replace,units=mm,args= " + query);
         check(status.matches("0(?:\\s.*)?"), "CAM_INFO_FAILED_" + role);
         check(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) > 0, "CAM_MISSING_" + role);
-        return export.withArray("files").addObject().put("role", role).put("file", path.getFileName().toString())
-                .put("unit", "mm").put("format", "GENESIS_INFO");
+        return path;
     }
 
     private static String at(Map<String,List<String>> data, String key, int index) {

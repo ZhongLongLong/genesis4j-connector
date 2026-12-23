@@ -27,6 +27,8 @@ class ConnectorTest {
     volatile Throwable mockError;
     volatile boolean loseReceipt, failUpload, deny, review, empty, stale, wrongStep;
     String runtime = "CAM-01";
+    boolean preview;
+    volatile ObjectNode uploadedManifest;
 
     @BeforeEach
     void start() throws Exception {
@@ -65,6 +67,11 @@ class ConnectorTest {
                     .put("libraryId","LIB-A").put("productCode","A");
             task.putArray("requiredOutputs").add("PROFILE").add("DATUM").add("MATRIX")
                     .add("TOP_COPPER").add("LAYER_SET").add("DRILL");
+        }
+        if (preview) {
+            task.put("operation", "PREVIEW_PCS");
+            task.putObject("target").put("job","original").put("step","raw").put("libraryId","LIB-A");
+            task.putArray("requiredOutputs").add("DATUM").add("MATRIX").add("LAYER_SET");
         }
         return task;
     }
@@ -106,6 +113,7 @@ class ConnectorTest {
                 }
                 if ("manifest.json".equals(name)) {
                     var manifest = parse(bytes);
+                    uploadedManifest = manifest;
                     for (var entry : manifest.path("files")) {
                         assertFalse(entry.has("file"));
                         assertTrue(entry.has("fileRef"));
@@ -286,6 +294,41 @@ class ConnectorTest {
         assertThrows(Fault.class, () -> CamExport.profile(f));
         assertThrows(Fault.class, () -> CamExport.file(root,object().put("file","../x.info")));
         assertThrows(Fault.class, () -> CamExport.validate(new Task(task()),root,object().putObject("actual")));
+    }
+
+    @Test void rawPreviewUploadsAndRecoversWithoutProductionReferences() throws Exception {
+        preview = true;
+        loseReceipt = true;
+        station = demo(station.apiBase()+"/api/ai/genesis-demo/v1");
+        var poller = new Poller(station,new CamApi(station,null));
+        assertThrows(Fault.class, () -> poller.serve(true));
+        assertEquals("SUCCEEDED",reported.path("status").asText());
+        assertEquals(Task.PREVIEW,reported.path("operation").asText());
+        assertTrue(reported.path("previewOnly").asBoolean());
+        assertTrue(uploadedManifest.path("previewOnly").asBoolean());
+        assertEquals(uploadedManifest.path("warnings"),reported.path("warnings"));
+        assertTrue(reported.path("warnings").toString().contains("NO_VERIFIED_DRILL_OR_TOOL"));
+        assertFalse(reported.has("profileRef") || reported.has("drillRef") || reported.has("topCopperRef"));
+        var roles = new HashSet<String>();
+        uploadedManifest.path("files").forEach(f -> roles.add(f.path("role").asText()));
+        assertEquals(Set.of("MATRIX","STEP","CANDIDATE_PROFILE","TOP_COPPER","BOTTOM_COPPER","DRILL_REFERENCE","SYMBOL"),roles);
+        assertEquals(8,checksums.size());
+        assertFalse(checksums.containsKey("profile.info"));
+        new Poller(station,new CamApi(station,null)).serve(true);
+        assertFalse(Files.exists(root.resolve("pending.json")));
+        assertEquals(1,reports.get());
+    }
+
+    @Test void rawJobCannotPassProductionAndModesAreExclusive() {
+        var error = assertThrows(Fault.class, () -> ConnectorApplication.start(station,
+                new DefaultApplicationArguments("--read","--job=original","--step=raw")));
+        assertEquals("CAM_TOP_COPPER_MISSING",error.getMessage());
+        assertEquals("CHOOSE_ONE_MODE",assertThrows(Fault.class, () -> ConnectorApplication.start(station,
+                new DefaultApplicationArguments("--read","--preview"))).getMessage());
+        preview = true;
+        var data = task();
+        data.withArray("requiredOutputs").add("DRILL");
+        assertThrows(Fault.class, () -> new Task(data).validate(station,runtime,JSON.createArrayNode().add(Task.PREVIEW)));
     }
 
     @Test void localCommandWritesOnlyLocalManifest() throws Exception {

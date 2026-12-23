@@ -60,7 +60,7 @@ final class TaskRunner {
         Task task = new Task((ObjectNode) state.required("task"));
         check(station.apiBase().toString().equals(required(state, "base")), "CAM_STORAGE_BINDING_MISMATCH");
         task.validate(station, required(task.data(), "runtimeProfileId"),
-                JSON.valueToTree(List.of("READ_PCS", "VERIFY_PANEL")));
+                JSON.valueToTree(List.of("READ_PCS", Task.PREVIEW, "VERIFY_PANEL")));
         Path dir = station.root().resolve(id(required(state, "dir")));
         check(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS), "CAM_WORK_DIR_MISSING");
         ObjectNode remote = api.get(task.path());
@@ -149,7 +149,12 @@ final class TaskRunner {
                 state.set("result", task.reviewResult(output));
             } else {
                 CamExport.validate(task, dir, output);
-                state.set("export", output.retain("actual","files","sourceInstances","sourceToPcs"));
+                var validated = output.deepCopy().retain("actual","files","sourceInstances","sourceToPcs");
+                if (task.preview()) {
+                    validated.put("previewOnly", true);
+                    validated.set("warnings", output.required("warnings"));
+                }
+                state.set("export", validated);
             }
         } catch (InterruptedException e) {
             throw e;
@@ -169,6 +174,11 @@ final class TaskRunner {
     private ObjectNode upload(Task task, Path dir, ObjectNode state) throws Exception {
         ObjectNode export = (ObjectNode) state.required("export");
         var result = task.ticket().put("status", "SUCCEEDED");
+        check(task.preview() == export.path("previewOnly").asBoolean(false), "CAM_MODE_MISMATCH");
+        if (task.preview()) {
+            result.put("previewOnly", true);
+            result.set("warnings", export.required("warnings"));
+        }
         result.set("actual", export.get("actual"));
         result.set("sourceToPcs", export.get("sourceToPcs"));
         result.set("sourceInstances", export.get("sourceInstances"));
@@ -182,6 +192,7 @@ final class TaskRunner {
             String ref = transfer(task, file, role, checksum, state);
             entry.remove("file");
             entry.put("fileRef", ref);
+            if (task.preview()) continue;
             switch (role) {
                 case "PROFILE" -> result.put("profileRef", ref);
                 case "TOP_COPPER" -> result.put("topCopperRef", ref);

@@ -47,7 +47,10 @@ final class CamExport {
         var names = new HashSet<String>();
         var roles = new HashSet<String>();
         var layers = new HashMap<String,ObjectNode>();
-        Path matrixFile = null;
+        Path matrixFile = null, stepFile = null;
+        boolean preview = task.preview();
+        if (preview) check(output.path("previewOnly").asBoolean() && output.path("warnings").isArray(),
+                "CAM_MODE_MISMATCH");
         var tools = new HashSet<String>();
         var drill = new HashSet<String>();
         for (var node : files) {
@@ -60,12 +63,17 @@ final class CamExport {
             check(roles.add(role) || !Set.of("PROFILE", "MATRIX", "TOP_COPPER").contains(role), "CAM_DUPLICATE_" + role);
             if ("PROFILE".equals(role)) profile(path);
             if ("MATRIX".equals(role)) matrixFile = path;
+            if ("STEP".equals(role)) stepFile = path;
+            boolean symbol = preview && role.equals("SYMBOL");
+            boolean candidate = preview && role.equals("CANDIDATE_PROFILE");
+            if (candidate) profile(path);
+            if (symbol) id(required(entry,"symbolName"));
             if ("TOOL".equals(role)) {
                 check(Gateway.fields(path).entrySet().stream().anyMatch(field ->
                         field.getKey().startsWith("gTOOL") && !field.getValue().isEmpty()), "CAM_EMPTY_TOOL");
                 tools.add(required(entry, "forLayer"));
             }
-            if (!META.contains(role)) {
+            if (!META.contains(role) && !candidate && !symbol) {
                 String layer = id(required(entry, "layerId"));
                 check(layers.put(layer, entry) == null && entry.path("sequence").asInt() > 0, "CAM_BAD_LAYER");
                 for (String k : List.of("originalName","polarity","side")) required(entry, k);
@@ -74,7 +82,7 @@ final class CamExport {
                     required(entry, "startLayer");
                     required(entry, "endLayer");
                 }
-                if ("DRILL".equals(role) || "TOP_COPPER".equals(role)) {
+                if (!preview && ("DRILL".equals(role) || "TOP_COPPER".equals(role))) {
                     try (var lines = Files.lines(path, ISO_8859_1)) {
                         check(lines.map(String::strip).anyMatch(l -> FEATURE.matcher(l).matches()), "CAM_EMPTY_" + role);
                     }
@@ -82,13 +90,15 @@ final class CamExport {
             }
             entry.put("size", Files.size(path)).put("sha256", sha256(path));
         }
-        for (String role : List.of("PROFILE","MATRIX","TOP_COPPER","DRILL")) {
+        var mandatory = preview ? List.of("MATRIX","STEP") : List.of("PROFILE","MATRIX","TOP_COPPER","DRILL");
+        for (String role : mandatory) {
             check(roles.contains(role), "CAM_MISSING_" + role);
         }
         check(tools.containsAll(drill), "CAM_MISSING_TOOL");
         var matrix = Gateway.fields(matrixFile);
         check(matrix.getOrDefault("gCOLstep_name", List.of()).contains(required(actual, "step")), "CAM_STEP_NOT_FOUND");
-        for (var expected : Gateway.layers(matrix)) {
+        var expectedLayers = preview ? RawPreview.layers(matrix, Gateway.fields(stepFile)) : Gateway.layers(matrix);
+        for (var expected : expectedLayers) {
             var entry = layers.remove(required(expected, "layerId"));
             check(entry != null, "CAM_LAYER_MISSING_" + required(expected, "layerId"));
             for (String key : List.of("role","sequence","polarity","startLayer","endLayer")) {
