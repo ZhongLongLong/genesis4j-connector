@@ -15,6 +15,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static com.cxy.genesis.connector.Json.*;
 import static org.junit.jupiter.api.Assertions.*;
 
+/**
+ * 离线联调测试。当前进程的回环 HTTP 服务扮演平台，FakeGenesis 子进程扮演现场程序。
+ * 第一次调试可从 lanDemoDoesNotUseDeviceOrTokenAndUploads 开始，跟进一次完整的取图和回传。
+ */
 class ConnectorTest {
     @TempDir Path root;
     HttpServer server;
@@ -38,6 +42,7 @@ class ConnectorTest {
         configure(false);
     }
 
+    /** 用运行测试的 Java 启动 FakeGenesis，沿用真实的进程和文件交互方式。verify 决定模拟哪个入口。 */
     void configure(boolean verify) {
         review = verify;
         String java = ProcessHandle.current().info().command().orElseThrow();
@@ -55,6 +60,7 @@ class ConnectorTest {
         if (mockError != null) throw new AssertionError(mockError);
     }
 
+    /** 模拟平台派单。默认返回 sample/pcs 生产任务，按测试需要改为方案复核或 original/raw 原稿预览。 */
     ObjectNode task() {
         var task = station.identity().put("runtimeProfileId", runtime).put("taskId","t1").put("attemptNo",1)
                 .put("leaseId", "lease").put("leaseExpiresAt", Instant.now().plusSeconds(90).toString())
@@ -76,6 +82,7 @@ class ConnectorTest {
         return task;
     }
 
+    /** 模拟 HTTP 协议。测试用开关制造 401、上传中断、回执丢失等情况，检查下一轮如何恢复。 */
     void respond(HttpExchange exchange) {
         try (exchange) {
             String path = exchange.getRequestURI().getPath();
@@ -98,6 +105,7 @@ class ConnectorTest {
                 assertTrue(path.startsWith("/api/ai/genesis-demo/v1/"));
                 path = path.substring("/api/ai/genesis-demo/v1".length());
             } else assertEquals("Bearer test-" + tokens.get(), auth);
+            // 正式认证分支故意拒绝第一个令牌，确认连接器刷新一次后能继续。演示分支没有令牌。
             if (deny || tokens.get() == 1) {
                 send(exchange,401,object());
                 return;
@@ -106,6 +114,7 @@ class ConnectorTest {
                 String name = path.substring(path.lastIndexOf('/')+1);
                 var sum = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
                 assertEquals(checksums.get(name), sum);
+                // 仅中断第一次板框上传。第二轮应复用之前已确认的文件，继续上传余下内容。
                 if (failUpload && name.equals("profile.info")) {
                     failUpload = false;
                     send(exchange,503,object());
@@ -140,6 +149,7 @@ class ConnectorTest {
                     yield object().put("uploadId",name);
                 }
                 case "/tasks/t1/result" -> {
+                    // 先模拟平台保存结果，再由 loseReceipt 决定是否让客户端收到成功响应，模拟回执途中丢失。
                     reported = parse(bytes);
                     reports.incrementAndGet();
                     yield object().put("receiptId","r1").put("status",reported.path("status").asText());
@@ -227,6 +237,7 @@ class ConnectorTest {
         assertEquals("STALE_ATTEMPT", read(root.resolve("task-t1-1/receipt.json")).path("status").asText());
     }
 
+    // 只留下领取记录，模拟进程来不及记下取图结果就退出。恢复时不得再次调用现场程序。
     @Test void restartAfterCrashNeverInvokesCamAgain() throws Exception {
         Path dir = Files.createDirectory(root.resolve("task-t1-1"));
         var state = object().put("dir", dir.getFileName().toString()).put("base",station.apiBase().toString());
@@ -296,6 +307,7 @@ class ConnectorTest {
         assertThrows(Fault.class, () -> CamExport.validate(new Task(task()),root,object().putObject("actual")));
     }
 
+    // 同时核对清单和回报的预览标记。即使预览成功，也不能给它附上生产用的板框或钻孔快捷引用。
     @Test void rawPreviewUploadsAndRecoversWithoutProductionReferences() throws Exception {
         preview = true;
         loseReceipt = true;
@@ -331,6 +343,7 @@ class ConnectorTest {
         assertThrows(Fault.class, () -> new Task(data).validate(station,runtime,JSON.createArrayNode().add(Task.PREVIEW)));
     }
 
+    // 本地试读不向平台申请令牌。修改内存中的清单模拟缺失数据，验证校验器能根据矩阵找出漏掉的底铜。
     @Test void localCommandWritesOnlyLocalManifest() throws Exception {
         ConnectorApplication.start(station,new DefaultApplicationArguments("--read","--job=sample","--step=pcs"));
         assertEquals(0,tokens.get());

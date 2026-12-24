@@ -13,6 +13,11 @@ import java.util.List;
 
 import static com.cxy.genesis.connector.Json.*;
 
+/**
+ * 连接器的启动入口。Spring Boot 负责装配配置和命令行参数，实际工作从 start 开始。
+ * 本程序运行在能访问 Genesis 的工作站上。在线时由它主动向平台领任务，浏览器无需直连工作站。
+ * 想先了解一次取图，可从 local 读起，再跟进 {@link Poller} 和 {@link TaskRunner}。
+ */
 @SpringBootApplication
 @EnableConfigurationProperties(Station.class)
 public class ConnectorApplication {
@@ -27,13 +32,17 @@ public class ConnectorApplication {
         }
     }
 
+    /** 选择一次启动要做的事。无模式参数时持续轮询，--once 也走在线流程，但只处理一轮。 */
     static void start(Station station, ApplicationArguments args) throws Exception {
         var modes = List.of("activate","probe","read","preview","once").stream().filter(args::containsOption).toList();
         check(modes.size() <= 1, "CHOOSE_ONE_MODE");
+        // 这里的“本地”只表示无需平台。探测和试读仍会启动现场配置的 Gateway 或适配程序。
         boolean offline = args.containsOption("probe") || args.containsOption("read") || args.containsOption("preview");
         station.validate(!offline);
         check(!station.lanDemo() || !args.containsOption("activate"), "LAN_DEMO_DISABLED_ACTIVATION");
         Files.createDirectories(station.root());
+        // 锁跟随打开的文件通道。工作目录还保存了待对账任务，两个进程共用它可能重复执行或覆盖进度。
+        // 判断占用看能否拿到锁，文件本身在进程退出后仍可能存在。
         try (var channel = FileChannel.open(station.root().resolve("station.lock"), StandardOpenOption.CREATE,
                 StandardOpenOption.WRITE); var lock = channel.tryLock()) {
             check(lock != null, "STATION_ALREADY_RUNNING");
@@ -50,11 +59,16 @@ public class ConnectorApplication {
         }
     }
 
+    /**
+     * 不经平台，先检查会话，再用命令行的 Job 和 Step 组装一份最小取图请求。
+     * 现场可用这条路径区分 Genesis 读取问题和平台通信问题。
+     */
     private static void local(Station s, ApplicationArguments args) throws Exception {
         Cam cam = new Cam(s);
         ObjectNode status = cam.probe();
         log.info("本地探测 {}", status);
         check(Poller.ready(status), "CAM_SESSION_UNAVAILABLE");
+        // 仅探测到这里就结束。能看到会话，还不能说明有权读取某个具体工程。
         if (args.containsOption("probe")) return;
         boolean preview = args.containsOption("preview");
         var task = object().put("operation", preview ? Task.PREVIEW : "READ_PCS").put("taskId", "local").put("attemptNo", 1);
@@ -65,6 +79,7 @@ public class ConnectorApplication {
             check(values != null && values.size() == 1, "MISSING_" + name);
             target.put(name, Json.id(values.getFirst()));
         }
+        // 本地命令没有选库参数，不能在多个库中替用户决定读取哪一个同名 Job。
         check(s.libraryIds().size() == 1, "LOCAL_READ_ONE_LIBRARY_ONLY");
         target.put("libraryId", s.libraryIds().getFirst()).put("productCode", target.path("job").asText());
         if (preview) task.set("requiredOutputs", JSON.valueToTree(Task.PREVIEW_OUTPUTS));
@@ -72,6 +87,7 @@ public class ConnectorApplication {
                 .add("TOP_COPPER").add("DRILL").add("LAYER_SET");
         var dir = Files.createTempDirectory(s.root(), preview ? "preview-" : "local-");
         log.info("本地试读目录 {}", dir);
+        // 与在线任务共用取数和校验。此处不上传，所以清单用 file 记录本地文件名，方便逐份核对。
         var output = cam.execute(dir, task);
         CamExport.validate(new Task(task), dir, output);
         save(dir.resolve("manifest.json"), JSON.writerWithDefaultPrettyPrinter().writeValueAsBytes(output));

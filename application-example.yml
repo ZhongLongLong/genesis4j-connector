@@ -1,19 +1,26 @@
 # 复制为 JAR 同级的 application.yml，按现场修改。不要填密钥或激活码。
 connector:
+  # 分别是平台登记的连接器、现场和工作站标识。station-id 与下方 Genesis 会话名用途不同。
   id: C-01
   site-id: SITE-01
   station-id: WS-01
+  # GATEWAY 只配置一个库。实际查询由本机会话按 Job 名定位，先确认没有跨库同名歧义。
   library-ids: [LIB-A]
   # 隔离局域网实机联调才设为 true，另用独立 work-dir，且不执行 --activate
   lan-demo: false
+  # 正式接入时换成平台分配的 HTTPS 接口根地址。演示模式的 HTTP 地址格式见 README。
   api-base: https://saas.example.com/integration/cam/v1
-  work-dir: D:/zyiip-connector/work
+  # 保存任务进度、导出文件和回执。用独立目录，Gateway 输出路径避免空格和中文。
+  work-dir: D:/genesis4j-connector/work
+  # 一轮处理完毕到下一轮之间的等待时间，和设备心跳、任务续租相互独立。
   poll-interval: 5s
   genesis:
     mode: GATEWAY
+    # entry-ref 用于平台登记，command 才是实际执行的程序及固定参数。
     entry-ref: genesis10-read
     command: ['D:/genesis/e100/misc/gateway.exe']
     session: 'cam@station.0'  # 以 --probe 显示的 WHO 条目为准
+    # 每次外部命令的超时上限。读取完整单板会分多次查询。
     timeout: 120s
     # SCRIPT 模式改成现场批准的程序和固定参数，连接器在最后追加请求和响应文件的绝对路径
     # command: ['D:/cam/bridge.exe']

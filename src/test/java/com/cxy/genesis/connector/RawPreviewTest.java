@@ -8,10 +8,12 @@ import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+/** 仅用手写矩阵和小段 INFO 检查原稿推断边界，无需启动模拟平台或 Genesis 进程。 */
 class RawPreviewTest {
     @TempDir Path dir;
 
     @Test void noGuessForAmbiguousOrUnrelatedNames() {
+        // cmp 和 gtl 都可能是顶铜，不能二选一。testcmp 只在名称中包含 cmp，同样不能据此认层。
         var matrix=Map.of("gROWname",List.of("cmp","gtl","sld","drl","testcmp"),
                 "gROWcontext",Collections.nCopies(5,"misc"),"gROWlayer_type",Collections.nCopies(5,"signal"));
         var layers=RawPreview.layers(matrix, Map.of("gLAYERS_LIST",matrix.get("gROWname")));
@@ -23,6 +25,7 @@ class RawPreviewTest {
 
     @Test void noSyntheticBoundsForOpenAmbiguousOrCrossingEdges() throws Exception {
         var input = dir.resolve("edges.info");
+        // 三种角色指向同一文件，保证线段完全重合，单独观察断边、多环、自交等几何条件。
         var layers = Map.of("TOP_COPPER",input,"BOTTOM_COPPER",input,"DRILL_REFERENCE",input);
         String open="#L 0 0 2 0 r100 P 0\n#L 2 0 2 1 r100 P 0\n#L 2 1 0 1 r100 P 0\n";
         String loop=open+"#L 0 1 0 0 r100 P 0\n";

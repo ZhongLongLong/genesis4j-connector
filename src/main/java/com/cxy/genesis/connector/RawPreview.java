@@ -8,10 +8,14 @@ import java.util.*;
 import static com.cxy.genesis.connector.Json.*;
 import static java.nio.charset.StandardCharsets.ISO_8859_1;
 
-/** Preview metadata never changes the Genesis matrix or supplies production drill data. */
+/**
+ * 处理尚未整理成生产工程的原稿。推断出的层名、板框和提示只用于预览，不写回 Genesis。
+ * 即使画面看起来齐全，钻孔参考图也没有经过生产钻孔及刀具表校验。
+ */
 final class RawPreview {
     private static final Set<String> ELECTRICAL = Set.of("signal","mixed","power_ground");
 
+    /** 以当前 Step 的图层列表为准，在 Job 矩阵里找到对应的唯一行，避免把其他 Step 的层一起取走。 */
     static List<ObjectNode> layers(Map<String,List<String>> matrix, Map<String,List<String>> step) {
         var names = step.getOrDefault("gLAYERS_LIST", List.of());
         check(!names.isEmpty(), "CAM_NO_PREVIEW_LAYERS");
@@ -25,6 +29,7 @@ final class RawPreview {
             String side = field(matrix,"side",i);
             String role = "RAW_LAYER";
             String origin = "MATRIX";
+            // 矩阵明确标明钻孔或板层侧别时优先使用。只有 misc 电气层才按约定的完整名称推断，例如 cmp 和 sld。
             if ("drill".equals(type)) {
                 role = "DRILL_REFERENCE";
             } else if ("board".equals(context) && ELECTRICAL.contains(type)) {
@@ -45,6 +50,7 @@ final class RawPreview {
         }
         for (String role : List.of("TOP_COPPER","BOTTOM_COPPER")) {
             var matches = layers.stream().filter(l -> l.path("role").asText().equals(role)).toList();
+            // 例如 cmp 和 gtl 同时被推断为顶铜，保留两份原图并提示歧义，避免随意选中其中一份。
             if (matches.size() > 1) matches.forEach(l -> l.put("role","RAW_LAYER").put("origin","AMBIGUOUS"));
         }
         return layers;
@@ -55,6 +61,10 @@ final class RawPreview {
         return i < values.size() && !values.get(i).isBlank() ? values.get(i) : "unknown";
     }
 
+    /**
+     * 扫描已经导出的图元，补充空层、缺层、候选板框等提示，并按需读取自定义光圈。
+     * 即使缺少正式板框也可能生成预览，但至少要在一个图层中读到图元记录。
+     */
     static void complete(Gateway gateway, String job, Path dir, ObjectNode export) throws Exception {
         var files = export.withArray("files");
         var warnings = new LinkedHashSet<String>();
@@ -75,6 +85,7 @@ final class RawPreview {
                     if (line.startsWith("#")) line = line.substring(1);
                     if (line.length()<2 || line.charAt(1)!=' ' || "PLASTB".indexOf(line.charAt(0))<0) continue;
                     count++;
+                    // P 焊盘、L 直线、A 圆弧的光圈名位于不同的列。这里只收集名称，稍后统一查形状定义。
                     int tool = switch (line.charAt(0)) {case 'P' -> 3; case 'L' -> 5; case 'A' -> 7; default -> -1;};
                     if (tool > 0) {
                         String[] part = line.split("\\s+",tool+2);
@@ -82,6 +93,7 @@ final class RawPreview {
                     }
                 }
             }
+            // 图元记录数用于判断图层是否为空。参考图还可能包含标注、边线，因此不能把这个数当成孔数。
             layer.put("featureCount",count);
             if (count==0) warnings.add("EMPTY_LAYER");
             else {
@@ -97,7 +109,7 @@ final class RawPreview {
         try {
             CamExport.profile(dir.resolve("profile.info"));
         } catch (Fault | NumberFormatException invalid) {
-            // Keep the original local INFO for inspection. Only upload a real contour.
+            // 本地保留原始文件便于核对，清单中移除无效板框。三层共用的唯一闭环只能作为候选板框。
             for (int i=files.size()-1; i>=0; i--) {
                 if ("PROFILE".equals(files.get(i).path("role").asText())) files.remove(i);
             }
@@ -113,6 +125,7 @@ final class RawPreview {
             Path list = gateway.query("symbols", "-t job -e "+job+" -d SYMBOLS_LIST","SYMBOL_LIST");
             var symbols = Gateway.fields(list).get("gSYMBOLS_LIST");
             check(symbols != null, "CAM_MISSING_SYMBOL_LIST");
+            // 只导出本次图形确实引用、且出现在 Job 自定义光圈表中的符号。常规圆形光圈等无需单独导出。
             tools.retainAll(new HashSet<>(symbols));
             int index = 0;
             for (String symbol : tools) {

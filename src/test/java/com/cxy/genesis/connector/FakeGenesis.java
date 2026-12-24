@@ -3,13 +3,17 @@ package com.cxy.genesis.connector;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-// 只用于离线测试。模拟独立的工作站进程，不依赖客户安装包。
+/**
+ * 测试里的模拟 Genesis，由 Cam.run 作为独立 Java 进程启动。只使用下方构造的数据，不需要客户安装包。
+ * WHO 模拟会话探测，request.json 模拟 SCRIPT，其余命令按 Gateway 查询生成 INFO。
+ */
 public class FakeGenesis {
     public static void main(String[] args) throws Exception {
         if (args[0].equals("WHO")) {
             System.out.println("demo@ws.0");
             return;
         }
+        // 复核流程故意返回 REJECT，用于验证连接器会原样保留工程师的驳回意见。
         if (args[0].endsWith("request.json")) {
             var req = Json.read(Path.of(args[0]));
             var result = req.retain("callId","taskId","attemptNo","operation","planId")
@@ -23,6 +27,7 @@ public class FakeGenesis {
         String name = args[1].split(",")[1].split("=")[1];
         String query = args[1].split("units=mm,args= ")[1];
         String content = switch (query) {
+            // original/raw 只有 misc 图层，板框文件也只有标题。三层包含相同矩形，供预览推断候选轮廓。
             case "-t matrix -e original/matrix" -> """
                 set gCOLstep_name = ('raw')
                 set gROWname = ('cmp' 'drl' 'sld' 'unused')
@@ -46,6 +51,7 @@ public class FakeGenesis {
                 #L 3 0 3 2 r100 P 11
                 #L 0 2 0 0 r100 P 11
                 """ + (query.contains("/cmp ") ? "#P 1 1 custom1 P 0 0 N\n" : "");
+            // sample/pcs 有正式板层、弧形外框、钻孔和工具表。基准点取非零值，方便检查平移方向。
             case "-t matrix -e sample/matrix" -> """
                 set gCOLstep_name = ('pcs')
                 set gROWname = ('top' 'bot' 'drill')
@@ -65,6 +71,7 @@ public class FakeGenesis {
             default -> throw new IllegalArgumentException();
         };
         Files.writeString(Path.of(name), content);
+        // 匹配真实查询的两处输出。文件保存图层数据，标准输出报告命令状态。
         System.out.println("0");
     }
 }

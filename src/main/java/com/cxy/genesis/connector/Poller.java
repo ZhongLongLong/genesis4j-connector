@@ -10,12 +10,17 @@ import java.util.concurrent.*;
 
 import static com.cxy.genesis.connector.Json.*;
 
+/**
+ * 在线工作循环。先处理未对账任务，再探测 Genesis、登记能力、领新任务。
+ * 轮询线程同步等待一次任务结束。设备心跳单独调度，较长的取图或上传不会占住心跳线程。
+ */
 final class Poller {
     private static final Logger log = LoggerFactory.getLogger(Poller.class);
     private final Station station;
     private final CamApi api;
     private final Cam cam;
     private final TaskRunner runner;
+    // 心跳与轮询共享最新的探测结果。探测完成后整体替换，避免心跳读到只填了一半的状态。
     private volatile ObjectNode availability = object().put("sessionReady", false);
     private volatile boolean registered;
     private String profile;
@@ -28,11 +33,16 @@ final class Poller {
         this.runner = new TaskRunner(station, api, cam);
     }
 
+    /**
+     * Gateway 的 WHO 只能列出会话，因此席位状态 UNKNOWN 允许继续尝试。
+     * SCRIPT 需要明确返回 seatAvailable。两种入口都要求 sessionReady。
+     */
     static boolean ready(ObjectNode status) {
         return status.path("sessionReady").asBoolean(false)
                 && ("UNKNOWN".equals(status.path("seatStatus").asText()) || status.path("seatAvailable").asBoolean(false));
     }
 
+    /** 常驻时每轮结束后再等待 pollInterval。单次模式把错误交给启动入口，便于命令行判断成败。 */
     void serve(boolean once) throws Exception {
         try (var timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory())) {
             timer.scheduleWithFixedDelay(() -> {
@@ -49,6 +59,7 @@ final class Poller {
                         tick(once);
                     } catch (Exception e) {
                         if (once) throw e;
+                        // 某个任务失去租约时，TaskRunner 会中断当前线程。清除中断标记，让常驻进程还能休眠并进行下一轮对账。
                         Thread.interrupted();
                         registered = false;
                         log.warn("本轮暂停 {}", reason(e));
@@ -61,6 +72,7 @@ final class Poller {
         }
     }
 
+    /** 设备心跳告诉平台这台工作站是否可用、正在做什么。它不延长任务租约，续租见 TaskRunner.run。 */
     private void heartbeat() throws Exception {
         ObjectNode body = station.identity().put("version", version());
         body.set("genesis", availability);
@@ -75,17 +87,20 @@ final class Poller {
     }
 
     private void tick(boolean once) throws Exception {
+        // 只要本轮处理过 pending.json 就返回，即使已对账成功也不在同一轮再领一单。
         if (runner.recover()) return;
         if (Instant.now().isAfter(nextProbe)) {
             ObjectNode probe;
             try {
                 probe = cam.probe();
+                // WHO 可能列出其他用户的会话。在线登记只需报告目标会话是否可用。
                 probe.remove("sessions");
             } catch (Exception e) {
                 probe = object().put("sessionReady", false).put("code", reason(e));
             }
             boolean changed = !probe.equals(availability);
             availability = probe;
+            // 轮询和探测频率不同。空闲时可频繁领任务，避免每次领任务都启动一次外部进程。
             nextProbe = Instant.now().plusSeconds(30);
             if (changed || !registered) {
                 heartbeat();
@@ -95,6 +110,7 @@ final class Poller {
                             .put("executionMode", station.genesis().mode().name()).put("maxConcurrent", 1)
                             .putPOJO("libraryIds", station.libraryIds()).putPOJO("formats", List.of("GENESIS_INFO"));
                     body.setAll(probe);
+                    // 保存平台分配的能力标识。后续领单带上它，再用它核对派回的任务是否匹配本次登记。
                     profile = id(required(api.post("/capabilities", body), "runtimeProfileId"));
                     registered = true;
                     log.info("工作站 {} 已登记 {}", station.stationId(), profile);
