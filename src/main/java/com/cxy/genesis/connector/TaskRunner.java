@@ -38,14 +38,14 @@ final class TaskRunner {
         return object().put("phase", phase).put("lastResult", lastResult);
     }
 
-    /** 申请一个任务。平台返回 HTTP 204 表示暂时没有可领任务，直接结束本轮。 */
-    void claim(String profile, JsonNode operations) throws Exception {
+    /** 当前任务完成对账后返回 true，可以继续领单。平台返回 HTTP 204 时等待下一次轮询。 */
+    boolean claim(String profile, JsonNode operations) throws Exception {
         check(Files.notExists(pending), "CAM_UNRESOLVED_TASK");
         var claim = station.identity().put("runtimeProfileId", profile).put("freeSlots", 1)
                 .putPOJO("libraryIds", station.libraryIds()).putPOJO("executionModes", List.of(station.genesis().mode()));
         claim.set("operations", operations);
         var data = api.post("/tasks/claim", claim);
-        if (data == null) return;
+        if (data == null) return false;
         Task task = new Task(data);
         task.validate(station, profile, operations);
         Instant expiry = Task.expiry(data);
@@ -60,6 +60,7 @@ final class TaskRunner {
         state.set("task", data);
         checkpoint(state);
         run(task, state, dir, expiry, false);
+        return true;
     }
 
     /** 先问平台这一次任务到了哪一步。返回 true 表示本轮处理过旧任务，轮询器应等到下一轮再领单。 */

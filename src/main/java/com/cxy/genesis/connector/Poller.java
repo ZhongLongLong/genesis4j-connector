@@ -42,7 +42,7 @@ final class Poller {
                 && ("UNKNOWN".equals(status.path("seatStatus").asText()) || status.path("seatAvailable").asBoolean(false));
     }
 
-    /** 常驻时每轮结束后再等待 pollInterval。单次模式把错误交给启动入口，便于命令行判断成败。 */
+    /** 常驻时处理完一单立即尝试下一单。空闲或出错时再等待，避免空转。单次模式始终只执行一轮。 */
     void serve(boolean once) throws Exception {
         try (var timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory())) {
             timer.scheduleWithFixedDelay(() -> {
@@ -56,7 +56,7 @@ final class Poller {
             try {
                 do {
                     try {
-                        tick(once);
+                        if (tick(once)) continue;
                     } catch (Exception e) {
                         if (once) throw e;
                         // 某个任务失去租约时，TaskRunner 会中断当前线程。清除中断标记，让常驻进程还能休眠并进行下一轮对账。
@@ -86,9 +86,9 @@ final class Poller {
         return version == null ? "dev" : version;
     }
 
-    private void tick(boolean once) throws Exception {
+    boolean tick(boolean once) throws Exception {
         // 只要本轮处理过 pending.json 就返回，即使已对账成功也不在同一轮再领一单。
-        if (runner.recover()) return;
+        if (runner.recover()) return false;
         if (Instant.now().isAfter(nextProbe)) {
             ObjectNode probe;
             try {
@@ -121,6 +121,6 @@ final class Poller {
                 }
             }
         }
-        if (registered) runner.claim(profile, availability.path("operations"));
+        return registered && runner.claim(profile, availability.path("operations"));
     }
 }

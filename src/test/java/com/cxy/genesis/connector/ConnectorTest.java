@@ -187,6 +187,16 @@ class ConnectorTest {
         assertFalse(Files.exists(root.resolve("device.dpapi")));
     }
 
+    @Test void pollAgainOnlyAfterTaskIsAcknowledged() throws Exception {
+        var poller = new Poller(station, api);
+        assertTrue(poller.tick(false));
+        assertTrue(Files.exists(root.resolve("task-t1-1/receipt.json")));
+        assertFalse(Files.exists(root.resolve("pending.json")));
+        empty = true;
+        assertFalse(poller.tick(false));
+        assertEquals(1, reports.get());
+    }
+
     @Test void lanDemoIsLimitedToLocalDemoEndpoint() {
         String url = "http://192.168.1.10:20010/api/ai/genesis-demo/v1";
         demo(url).validate(true);
