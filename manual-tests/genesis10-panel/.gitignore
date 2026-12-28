@@ -1,0 +1,16 @@
+__pycache__/
+.ruff_cache/
+*.class
+*.csh
+*.info
+*.csv
+*.json
+!example.json
+*.jpg
+*.png
+*.yml
+*.yaml
+*.tgz
+*.zip
+*.env
+aip_*/
