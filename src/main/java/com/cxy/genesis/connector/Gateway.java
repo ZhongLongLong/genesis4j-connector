@@ -64,7 +64,9 @@ final class Gateway {
         for (int i = 0; i < meta.getOrDefault("gSRstep", List.of()).size(); i++) {
             var row = instances.addObject().put("step", at(meta, "gSRstep", i)).put("mirror", at(meta, "gSRmirror", i));
             for (String key : List.of("x","y","dx","dy","angle")) {
-                row.put(key, Double.parseDouble(at(meta, "gSR" + key, i)));
+                String field = "gSR" + key;
+                if (("x".equals(key) || "y".equals(key)) && meta.containsKey(field + "a")) field += "a";
+                row.put(key, Double.parseDouble(at(meta, field, i)));
             }
             for (String key : List.of("nx","ny")) row.put(key, Integer.parseInt(at(meta, "gSR" + key, i)));
         }

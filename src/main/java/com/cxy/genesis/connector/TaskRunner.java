@@ -70,7 +70,7 @@ final class TaskRunner {
         Task task = new Task((ObjectNode) state.required("task"));
         check(station.apiBase().toString().equals(required(state, "base")), "CAM_STORAGE_BINDING_MISMATCH");
         task.validate(station, required(task.data(), "runtimeProfileId"),
-                JSON.valueToTree(List.of("READ_PCS", Task.PREVIEW, "VERIFY_PANEL")));
+                JSON.valueToTree(List.of("READ_PCS", Task.PREVIEW, "VERIFY_PANEL", Task.WRITE)));
         Path dir = station.root().resolve(id(required(state, "dir")));
         check(Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS), "CAM_WORK_DIR_MISSING");
         ObjectNode remote = api.get(task.path());
@@ -167,7 +167,11 @@ final class TaskRunner {
         ObjectNode output = null;
         try {
             output = cam.execute(dir, input);
-            if (task.review()) {
+            if (task.writePanel()) {
+                var result = task.ticket().put("status", "SUCCEEDED");
+                result.set("actual", output);
+                state.set("result", result);
+            } else if (task.review()) {
                 state.set("result", task.reviewResult(output));
             } else {
                 CamExport.validate(task, dir, output);
@@ -183,7 +187,9 @@ final class TaskRunner {
             // 租约到期或平台要求停止时，退出这一轮交给后续对账，避免当作普通读图失败上报。
             throw e;
         } catch (Exception e) {
-            waiting(task, state, e instanceof Fault ? reason(e) : "CAM_READ_FAILED");
+            waiting(task, state, e instanceof Fault ? reason(e) : task.writePanel() ? "CAM_WRITE_FAILED" : "CAM_READ_FAILED");
+            if (task.writePanel() && Files.notExists(dir.resolve("create.attempt")))
+                ((ObjectNode) state.get("result")).put("beforeCreate", true);
             if (output != null && output.get("actual") instanceof ObjectNode actual) {
                 ((ObjectNode) state.get("result")).set("actual", actual.retain("libraryId", "job", "step"));
             }

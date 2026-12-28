@@ -89,6 +89,17 @@ final class Poller {
     boolean tick(boolean once) throws Exception {
         // 只要本轮处理过 pending.json 就返回，即使已对账成功也不在同一轮再领一单。
         if (runner.recover()) return false;
+        // 回执仍可补发。写入中断时现场脚本可能尚未退出，暂停后续探测和领单，等待人工核实。
+        if (java.nio.file.Files.exists(station.panelLock())) {
+            if (!"CAM_PANEL_LOCKED".equals(availability.path("code").asText())) {
+                registered = false;
+                nextProbe = Instant.MIN;
+                availability = object().put("sessionReady",false).put("code","CAM_PANEL_LOCKED");
+                log.warn("工程写入状态待核查，暂停领单，请检查 {}", station.panelLock());
+                heartbeat();
+            }
+            return false;
+        }
         if (Instant.now().isAfter(nextProbe)) {
             ObjectNode probe;
             try {

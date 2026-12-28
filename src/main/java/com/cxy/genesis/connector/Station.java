@@ -23,7 +23,20 @@ record Station(String id, String siteId, String stationId, List<String> libraryI
      * entryRef 是向平台登记的入口标识。实际启动的程序和固定参数由本机 command 指定。
      * GATEWAY 用 session 选择已登录的会话。timeout 限制单次进程运行时间，一次取图可能调用多次。
      */
-    record Genesis(Mode mode, String entryRef, List<String> command, String session, Duration timeout) {}
+    record Genesis(Mode mode, String entryRef, List<String> command, String session, Duration timeout,
+                   String panelDatabase) {
+        @org.springframework.boot.context.properties.bind.ConstructorBinding
+        Genesis {}
+
+        Genesis(Mode mode, String entryRef, List<String> command, String session, Duration timeout) {
+            this(mode, entryRef, command, session, timeout, null);
+        }
+
+        // 物理库名只能由工作站本地指定。未配置的原有安装继续只读取。
+        boolean panelEnabled() {
+            return mode == Mode.GATEWAY && panelDatabase != null && panelDatabase.matches("[a-z0-9_]{1,31}");
+        }
+    }
 
     /** 所有模式都检查本地运行条件。只有需要联系平台的模式才检查设备标识、入口和平台地址。 */
     void validate(boolean online) {
@@ -64,4 +77,6 @@ record Station(String id, String siteId, String stationId, List<String> libraryI
     Path root() {
         return workDir.toAbsolutePath().normalize();
     }
+
+    Path panelLock() { return root().resolve("panel-write.lock"); }
 }

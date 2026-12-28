@@ -2,7 +2,7 @@
 
 用户在硬板拼板页面点“通过 Genesis 获取”后，谁去找工程，拿回来的又是什么？
 
-**平台创建任务，工作站上的连接器主动领取任务，调用本机 Genesis 导出图层，再把文件和清单传回平台。** 在当前 AI 演示流程中，AI 服务负责解析图形、计算覆铜率并生成图片，页面负责展示。连接器不监听业务端口，也不负责 PCS 拼 SET 或 SET 混拼。
+**平台创建任务，工作站上的连接器主动领取任务，调用本机 Genesis 导出图层，再把文件和清单传回平台。** 在当前 AI 演示流程中，AI 服务负责解析图形、计算覆铜率和求解排版，页面展示结果。连接器不监听业务端口。用户确认导入后，已启用回写的工作站会按方案在新的 Genesis Job 中建立两级阵列。
 
 - 初次看代码，先[跑一笔模拟取图](#first-run)，再[沿着一笔任务读代码](#walkthrough)。
 - 准备在 Windows 联调，先看[启动与配置](#startup)，现场命令和完整接口见 [README](README.md)。
@@ -122,6 +122,7 @@ sequenceDiagram
 | 平台操作 | 现场入口 | 读取依据与结果 |
 | --- | --- | --- |
 | `READ_PCS` 生产取图 | Gateway 或已声明支持的 SCRIPT | 按正式工程资料校验，返回工程、文件清单和生产引用。不会自动改为预览 |
+| [`WRITE_PANEL` 导入版型](WRITE_PANEL.md) | 配置本地物理库的 Gateway | `PanelLayout` 校验并计算锚点，`PanelWriter` 保护源工程、建新 Job 和回读，`PanelBatch` 生成本地脚本并核对逐条命令结果 |
 | `PREVIEW_PCS` 原稿预览 | 仅 Gateway | 按当前 Step 的实际图层读取，可附推断结果，清单和成功回报都带 `previewOnly=true` 和 `warnings` |
 | `VERIFY_PANEL` 方案复核 | 仅已声明支持的 SCRIPT | 先取拼板坐标并核对方案与快照，再由现场程序返回人工意见。`SUCCEEDED` 表示取得结论，`verdict=REJECT` 仍代表驳回 |
 

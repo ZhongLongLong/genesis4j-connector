@@ -19,6 +19,8 @@ connector:
     # entry-ref 用于平台登记，command 才是实际执行的程序及固定参数。
     entry-ref: genesis10-read
     command: ['D:/genesis/e100/misc/gateway.exe']
+    # 仅在已验证的独占 Genesis 10 单库工作站开启，填 sys/dblist 中的真实库名。
+    # panel-database: your_db
     session: 'cam@station.0'  # 以 --probe 显示的 WHO 条目为准
     # 每次外部命令的超时上限。读取完整单板会分多次查询。
     timeout: 120s

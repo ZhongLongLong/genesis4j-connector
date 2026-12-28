@@ -2,6 +2,10 @@
 
 第一次接触工程，建议先读 [代码导读 GUIDE.md](GUIDE.md)，跟着模拟任务走一遍取图、校验、上传和回执处理。现场安装和接口配置见本文。
 
+## 从硬板混拼结果导入 Genesis
+
+在 Windows 工作站配置本地物理库后，Gateway 可选启用 `WRITE_PANEL`。按当前方案新建独立 Job，原生复制 PCS 并建立可编辑的 SET 和 Panel。启用条件、联调和异常核查见 [在线导入操作说明](WRITE_PANEL.md)。默认关闭回写，原取图配置继续有效。
+
 ## 原始工程预览
 
 在已配置本机 Gateway 的项目根目录，从 IDEA 运行 `ConnectorApplication`。将以下内容填入程序参数，工作目录与常驻进程分开。

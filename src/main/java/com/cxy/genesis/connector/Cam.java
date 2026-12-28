@@ -34,6 +34,8 @@ final class Cam {
                 boolean ready = config.session() != null && sessions.contains(config.session());
                 status = object().put("sessionReady", ready).put("seatStatus", "UNKNOWN").putPOJO("sessions", sessions);
                 status.putArray("operations").add("READ_PCS").add(Task.PREVIEW);
+                if (config.panelEnabled() && ready && sessions.size() == 1 && Files.notExists(station.panelLock()))
+                    status.withArray("operations").add(Task.WRITE);
             } else {
                 // SCRIPT 由现场程序报告席位和能力，只保留登记所需字段。原稿预览目前只由 Gateway 提供。
                 status = script(dir, object().put("operation", "PROBE"));
@@ -53,6 +55,10 @@ final class Cam {
 
     /** 按任务类型挑选现场程序需要的字段。设备令牌和平台租约不需要传到 Genesis。 */
     ObjectNode execute(Path dir, ObjectNode task) throws Exception {
+        if (new Task(task).writePanel()) {
+            check(config.panelEnabled(), "CAM_OPERATION_NOT_SUPPORTED");
+            return new PanelWriter(station, this, dir, task).execute();
+        }
         ObjectNode req = task.deepCopy().retain("taskId", "attemptNo", "operation", "target", "requiredOutputs",
                 "planId", "camSnapshotIds", "placementRef", "placements", "traceId");
         boolean preview = new Task(req).preview();

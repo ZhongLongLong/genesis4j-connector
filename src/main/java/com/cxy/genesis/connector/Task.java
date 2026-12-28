@@ -15,6 +15,9 @@ import static com.cxy.genesis.connector.Json.*;
  */
 record Task(ObjectNode data) {
     static final String PREVIEW = "PREVIEW_PCS";
+    static final String WRITE = "WRITE_PANEL";
+
+    boolean writePanel() { return WRITE.equals(data.path("operation").asText()); }
     // 原稿可能还没定义正式铜层、板框或钻孔。预览只接受这些输出要求，不能承诺生产资料齐全。
     static final List<String> PREVIEW_OUTPUTS = List.of("DATUM","MATRIX","LAYER_SET");
 
@@ -57,7 +60,10 @@ record Task(ObjectNode data) {
         check(operations.isArray() && operations.valueStream().anyMatch(data.path("operation")::equals),
                 "CAM_OPERATION_NOT_SUPPORTED");
         // 复核按拼板方案和工程快照定位坐标。取图则按工程库、Job、Step 定位单板。
-        if (review()) {
+        if (writePanel()) {
+            id(required(data, "planId"));
+            check(station.libraryIds().contains(required(data.path("target"), "libraryId")), "CAM_LIBRARY_FORBIDDEN");
+        } else if (review()) {
             id(required(data, "planId"));
             id(required(data, "placementRef"));
             check(data.path("camSnapshotIds").isArray() && !data.path("camSnapshotIds").isEmpty(), "CAM_NO_SNAPSHOTS");

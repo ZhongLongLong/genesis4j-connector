@@ -1,0 +1,307 @@
+package com.cxy.genesis.connector;
+
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.nio.file.*;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.*;
+
+import static com.cxy.genesis.connector.Json.*;
+import static com.cxy.genesis.connector.PanelLayout.*;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+
+/** 仅适配 Windows 实测的 Genesis 10 单库、双面板和零基准 PCS。原工程仅作 INFO 查询或复制来源。 */
+final class PanelWriter {
+    private static final String DATABASE = "CAM_DATABASE_MISMATCH", MATRIX = "CAM_MATRIX_UNSUPPORTED",
+            DRIFT = "CAM_SOURCE_CHANGED", VERIFY = "CAM_PANEL_VERIFY", BUSY = "CAM_SESSION_BUSY";
+    private static final List<String> LAYERS = List.of("cmp","sld","drill","cutout");
+    private static final List<String> TYPES = List.of("signal","signal","drill","rout");
+    private static final List<String> FILES = List.of("matrix","step","profile","layer-0","layer-1","layer-2","tools-2","layer-3");
+    private static final List<String> ROLES = List.of("MATRIX","STEP","PROFILE","TOP_COPPER","BOTTOM_COPPER","DRILL","TOOL","ROUT");
+    private final Station station;
+    private final Cam cam;
+    private final Path dir, root, jobs, target;
+    private final String session, database, job;
+    private final PanelLayout plan;
+    private final List<String> sources;
+    private final List<Map<String,String>> snapshots = new ArrayList<>();
+    private final Set<String> created = new HashSet<>();
+    private final Set<String> catalog = new TreeSet<>();
+    private Map<Path,String> baseline;
+    private Object identity;
+    private int layerCount = 3;
+
+    PanelWriter(Station station, Cam cam, Path dir, ObjectNode task) {
+        this.station = station;
+        this.cam = cam;
+        this.dir = dir;
+        var config = station.genesis();
+        this.session = config.session();
+        this.database = config.panelDatabase();
+        var dest = task.path("target");
+        job = required(dest,"job");
+        check(config.panelEnabled() && config.command().size() == 1 && session != null
+                && station.libraryIds().equals(List.of(required(dest,"libraryId")))
+                && job.equals("aip_" + UUID.fromString(required(task,"taskId")).toString().substring(0,8))
+                && "panel".equals(required(dest,"step")), "CAM_INVALID_TARGET");
+        var executable = Path.of(config.command().getFirst()).normalize();
+        root = executable.getParent().getParent().getParent();
+        check(executable.equals(root.resolve("e100/misc/gateway.exe")), DATABASE);
+        jobs = root.resolve("fw/jobs");
+        target = jobs.resolve(job);
+        plan = PanelLayout.parse(task.path("layout"));
+        sources = plan.sets().stream().map(s -> s.source().job()).toList();
+    }
+
+    ObjectNode execute() throws Exception {
+        Path lock = station.panelLock();
+        check(Files.notExists(lock), "CAM_PANEL_LOCKED");
+        catalog.addAll(library());
+        check(!catalog.contains(job) && Files.notExists(target) && catalog.containsAll(sources), DATABASE);
+        for (var set : plan.sets()) snapshots.add(snapshot(set.source()));
+        baseline = inventory();
+        save(dir.resolve("source-before.json"), JSON.writeValueAsBytes(baseline));
+        var before = readSources("before");
+        var profiles = new ArrayList<Size>();
+        for (String src : sources) {
+            var st = Gateway.fields(before.resolve(src + "/step.info"));
+            for (String key : List.of("NUM_SR","DATUMx","DATUMy","PROF_LIMITSxmin","PROF_LIMITSymin"))
+                check(number(st,key,0) == 0, "CAM_UNSUPPORTED_DATUM");
+            profiles.add(new Size(number(st,"PROF_LIMITSxmax",0), number(st,"PROF_LIMITSymax",0)));
+        }
+        var steps = plan.steps(profiles);
+        save(dir.resolve("layout.json"), JSON.writeValueAsBytes(steps));
+        // 从此处起，即使进程异常退出也不能自动重试。仅在全部复核成功后移除本地写保护。
+        guard();
+        Files.createFile(dir.resolve("create.attempt"));
+        Files.writeString(lock,job,StandardOpenOption.CREATE_NEW);
+        create();
+        for (int i = 0; i < sources.size(); i++) copy(i, before);
+        for (var entry : steps.entrySet()) build(entry.getKey(),entry.getValue());
+        reopen(steps,before);
+        readSources("after");
+        guard();
+        Files.delete(lock);
+        return object().put("job",job).put("step","panel").put("libraryId",station.libraryIds().getFirst())
+                .put("setCount",plan.placements().size()).put("pcsCount",plan.pcsCount())
+                .put("reopened",true).put("sourcesUnchanged",true);
+    }
+
+    // 用原取图任务在本机的回执和清单锁定源。只凭同名 Job 无法判定当前工程就是预览时的那份。
+    private Map<String,String> snapshot(Source src) throws Exception {
+        Path folder = station.root().resolve("task-" + src.readId() + "-1");
+        check(Files.isRegularFile(folder.resolve("receipt.json")) && Files.isRegularFile(folder.resolve("manifest.json")),
+                "CAM_SNAPSHOT_MISSING");
+        var receipt = read(folder.resolve("receipt.json"));
+        var manifest = read(folder.resolve("manifest.json"));
+        var actual = manifest.path("actual");
+        check(src.readId().toString().equals(receipt.path("taskId").asText())
+                && "READ_PCS".equals(receipt.path("operation").asText()) && "SUCCEEDED".equals(receipt.path("status").asText())
+                && !manifest.path("previewOnly").asBoolean() && src.job().equals(actual.path("job").asText())
+                && "pcs".equals(actual.path("step").asText())
+                && station.libraryIds().getFirst().equals(actual.path("libraryId").asText()), DRIFT);
+        var hashes = new HashMap<String,String>();
+        for (var file : manifest.path("files")) {
+            int index = ROLES.indexOf(required(file,"role"));
+            check(index >= 0 && hashes.put(FILES.get(index),required(file,"sha256")) == null, MATRIX);
+        }
+        boolean cutout = hashes.containsKey("layer-3");
+        check(hashes.size() == (cutout ? 8 : 7), MATRIX);
+        if (cutout) layerCount = 4;
+        return hashes;
+    }
+
+    private Set<String> library() throws Exception {
+        var text = Files.readString(root.resolve("sys/dblist"),ISO_8859_1).toLowerCase(Locale.ROOT).replaceAll("\\s","");
+        String path = jobs.getParent().toString().replace('\\','/').toLowerCase(Locale.ROOT);
+        check(text.equals("dbs{name=" + database + "path=" + path + "access=}") && jobs.toRealPath().equals(jobs), DATABASE);
+        var names = new TreeSet<String>();
+        try (var dirs = Files.list(jobs)) {
+            dirs.filter(Files::isDirectory).forEach(p -> names.add(p.getFileName().toString()));
+        }
+        return names;
+    }
+
+    private Map<Path,String> inventory() throws Exception {
+        var files = new TreeMap<Path,String>();
+        for (var src : sources) {
+            Path folder = jobs.resolve(src);
+            check(Files.isDirectory(folder) && folder.toRealPath().equals(folder), DATABASE);
+            try (var paths = Files.walk(folder)) {
+                for (var p : paths.toList()) {
+                    check(!Files.isSymbolicLink(p) && p.toRealPath().equals(p) && !p.toString().endsWith(".lnk")
+                            && !folder.resolve("symbols").equals(p.getParent()), "CAM_SOURCE_DEPENDENCY");
+                    if (Files.isRegularFile(p)) files.put(jobs.relativize(p),sha256(p) + "/" + Files.getLastModifiedTime(p));
+                }
+            }
+        }
+        return files;
+    }
+
+    private Object fileKey() throws Exception {
+        check(target.toRealPath().equals(target) && Files.isDirectory(target,LinkOption.NOFOLLOW_LINKS), DATABASE);
+        // Windows 默认文件系统可能不提供 fileKey。此时将创建时间与每轮核对的真实路径、矩阵一起使用。
+        var attrs = Files.readAttributes(target,BasicFileAttributes.class,LinkOption.NOFOLLOW_LINKS);
+        return attrs.fileKey() != null ? attrs.fileKey() : attrs.creationTime();
+    }
+
+    private void guard() throws Exception {
+        check(catalog.equals(library()) && (identity == null ? Files.notExists(target) : identity.equals(fileKey())), DATABASE);
+        check(baseline.equals(inventory()), DRIFT);
+    }
+
+    private void gate(String stage) throws Exception {
+        guard();
+        var batch = new PanelBatch(dir,stage);
+        batch.query("jobs","-t root -d JOBS_LIST -m SCRIPT");
+        Path opened = batch.dir.resolve("open.txt");
+        batch.command("COM list_open_jobs,file=" + PanelBatch.path(opened));
+        for (String src : sources) batch.expect("COM editor_group,job=" + src + ",is_step=yes,name=pcs","-1");
+        if (identity != null) {
+            batch.expect("COM is_job_open,job=" + job,"yes");
+            matrix(batch);
+        }
+        batch.run(cam,session);
+        var names = Gateway.fields(batch.dir.resolve("jobs.info")).get("gJOBS_LIST");
+        check(names != null && catalog.equals(new TreeSet<>(names)),DATABASE);
+        for (String line : Files.readAllLines(opened,ISO_8859_1)) {
+            if (line.isBlank()) continue;
+            var fields = line.strip().split("\\s+");
+            check(fields.length == 2 && fields[1].equals(session)
+                    && (sources.contains(fields[0]) || identity != null && job.equals(fields[0])),BUSY);
+        }
+        if (identity != null) verifyMatrix(batch.dir,created,layerCount);
+    }
+
+    private Path readSources(String stage) throws Exception {
+        gate(stage + "-gate");
+        var batch = new PanelBatch(dir,stage);
+        for (int i = 0; i < sources.size(); i++)
+            capture(batch,sources.get(i),"pcs",sources.get(i),snapshots.get(i).size()-4);
+        batch.run(cam,session);
+        for (int i = 0; i < sources.size(); i++) {
+            var folder = batch.dir.resolve(sources.get(i));
+            var snapshot = snapshots.get(i);
+            verifyMatrix(folder,Set.of("pcs"),snapshot.size()-4);
+            for (var e : snapshot.entrySet()) check(sha256(folder.resolve(e.getKey()+".info")).equals(e.getValue()), DRIFT);
+        }
+        return batch.dir;
+    }
+
+    private void matrix(PanelBatch b) throws Exception {
+        b.query("matrix","-t matrix -e " + job + "/matrix");
+    }
+
+    static void verifyMatrix(Path folder, Set<String> steps, int layers) throws Exception {
+        var matrix = Gateway.fields(folder.resolve("matrix.info"));
+        var names = matrix.get("gCOLstep_name").stream().filter(s -> !s.isEmpty()).toList();
+        check(names.size() == steps.size() && steps.containsAll(names), MATRIX);
+        var rows = matrix.get("gROWname");
+        check(rows.stream().filter(s -> !s.isBlank()).count() == layers, MATRIX);
+        for (int i = 0; i < layers; i++) {
+            check(LAYERS.get(i).equals(rows.get(i)) && "board".equals(matrix.get("gROWcontext").get(i))
+                    && TYPES.get(i).equals(matrix.get("gROWlayer_type").get(i))
+                    && "positive".equals(matrix.get("gROWpolarity").get(i))
+                    && (i < 2 ? "" : "cmp").equals(matrix.get("gROWdrl_start").get(i))
+                    && (i < 2 ? "" : "sld").equals(matrix.get("gROWdrl_end").get(i)), MATRIX);
+        }
+    }
+
+    private void create() throws Exception {
+        var b = new PanelBatch(dir,"create");
+        b.command("COM create_entity,job=,is_fw=no,type=job,name=" + job + ",db=" + database + ",fw_type=form");
+        b.command("COM is_job_open,job=" + job);
+        matrix(b);
+        guard();
+        var answers = b.run(cam,session);
+        check(Set.of("yes","no").contains(answers.get(1)), VERIFY);
+        verifyMatrix(b.dir,Set.of(),0);
+        catalog.add(job);
+        identity = fileKey();
+        guard();
+        b = new PanelBatch(dir,"layers");
+        if ("no".equals(answers.get(1))) b.command("COM open_job,job=" + job);
+        b.expect("COM is_job_open,job=" + job,"yes");
+        for (int i = 0; i < layerCount; i++)
+            b.command("COM matrix_add_layer,job=" + job + ",matrix=matrix,layer=" + LAYERS.get(i)
+                    + ",row=" + (i+1) + ",context=board,type=" + TYPES.get(i) + ",polarity=positive");
+        b.command("COM matrix_layer_drill,job=" + job + ",matrix=matrix,layer=drill,start=cmp,end=sld");
+        matrix(b);
+        b.run(cam,session);
+        verifyMatrix(b.dir,created,layerCount);
+    }
+
+    private void fresh(String name) throws Exception {
+        gate("gate-" + name);
+        check(!created.contains(name) && Files.notExists(target.resolve("steps").resolve(name)), "CAM_STEP_OCCUPIED");
+    }
+
+    private void copy(int i, Path before) throws Exception {
+        String step = pcs(i);
+        fresh(step);
+        var b = new PanelBatch(dir,"copy-" + step);
+        b.command("COM copy_entity,type=step,source_job=" + sources.get(i) + ",source_name=pcs,dest_job="
+                + job + ",dest_name=" + step);
+        b.command("COM save_job,job=" + job);
+        for (int j = 0; j <= i; j++) capture(b,job,pcs(j),pcs(j),layerCount);
+        b.run(cam,session);
+        created.add(step);
+        for (int j = 0; j <= i; j++) compare(before,b.dir,j);
+    }
+
+    private void build(String name, Step step) throws Exception {
+        fresh(name);
+        var b = new PanelBatch(dir,"add-" + name);
+        b.command("COM create_entity,job=" + job + ",is_fw=no,type=step,name=" + name + ",db=" + database + ",fw_type=form");
+        b.edit(job,name,step);
+        b.command("COM save_job,job=" + job);
+        b.query("step","-t step -e " + job + "/" + name);
+        b.run(cam,session);
+        verify(step,Gateway.fields(b.dir.resolve("step.info")));
+        created.add(name);
+    }
+
+    private void reopen(Map<String,Step> steps, Path before) throws Exception {
+        gate("reopen-gate");
+        var b = new PanelBatch(dir,"reopen");
+        b.command("COM close_job,job=" + job);
+        b.expect("COM is_job_open,job=" + job,"no");
+        b.command("COM open_job,job=" + job);
+        b.expect("COM is_job_open,job=" + job,"yes");
+        for (int i = 0; i < sources.size(); i++) capture(b,job,pcs(i),pcs(i),layerCount);
+        for (String name : steps.keySet()) b.query(name,"-t step -e " + job + "/" + name);
+        b.run(cam,session);
+        for (int i = 0; i < sources.size(); i++) compare(before,b.dir,i);
+        for (var e : steps.entrySet()) verify(e.getValue(),Gateway.fields(b.dir.resolve(e.getKey()+".info")));
+    }
+
+    private static void capture(PanelBatch b, String job, String step, String folder, int layers) throws Exception {
+        String entity = job + "/" + step;
+        b.query(folder + "/matrix","-t matrix -e " + job + "/matrix");
+        b.query(folder + "/step","-t step -e " + entity);
+        b.query(folder + "/profile","-t step -e " + entity + " -d PROF");
+        for (int i = 0; i < layers; i++) {
+            String q = "-t layer -e " + entity + "/" + LAYERS.get(i);
+            b.query(folder + "/layer-" + i,q + " -d FEATURES");
+            if (i == 2) b.query(folder + "/tools-2",q + " -d TOOL");
+        }
+    }
+
+    private static List<String> payload(Path path) throws Exception {
+        return Files.readAllLines(path,ISO_8859_1).stream().map(String::strip)
+                .filter(s -> !s.isEmpty() && !s.startsWith("###")).toList();
+    }
+
+    private void compare(Path before, Path after, int i) throws Exception {
+        Path src = before.resolve(sources.get(i)), dest = after.resolve(pcs(i));
+        verifyMatrix(dest,created,layerCount);
+        for (int k = 2; k < layerCount + 4; k++) {
+            String file = FILES.get(k) + ".info";
+            var original = snapshots.get(i).containsKey(FILES.get(k)) ? payload(src.resolve(file)) : List.of();
+            check(original.equals(payload(dest.resolve(file))),VERIFY);
+        }
+        var a = Gateway.fields(src.resolve("step.info"));
+        var b = Gateway.fields(dest.resolve("step.info"));
+        for (var field : List.of("gDATUMx","gDATUMy","gNUM_SR","gATTRname","gATTRval","gPROF_LENGTH"))
+            check(a.containsKey(field) && a.get(field).equals(b.get(field)),VERIFY);
+    }
+}

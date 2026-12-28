@@ -267,6 +267,22 @@ class ConnectorTest {
         assertTrue(checksums.isEmpty());
     }
 
+    @Test void unfinishedPanelReportsUncertaintyAndLocksOutFurtherClaims() throws Exception {
+        Path dir = Files.createDirectory(root.resolve("task-t1-1"));
+        var state = object().put("dir",dir.getFileName().toString()).put("base",station.apiBase().toString());
+        state.set("task",task().put("operation",Task.WRITE).put("planId","plan-1"));
+        save(root.resolve("pending.json"),JSON.writeValueAsBytes(state));
+        Files.writeString(station.panelLock(),"aip_01234567");
+        var poller = new Poller(station,api);
+        assertFalse(poller.tick(true));
+        assertEquals("CAM_EXECUTION_UNCERTAIN",reported.path("code").asText());
+        assertEquals("plan-1",reported.path("planId").asText());
+        assertFalse(reported.has("beforeCreate"));
+        assertFalse(poller.tick(true));
+        assertEquals(1,reports.get());
+        assertTrue(Files.exists(station.panelLock()));
+    }
+
     @Test void changedFileIsNotResubmitted() throws Exception {
         failUpload = true;
         assertThrows(Fault.class, () -> new Poller(station,api).serve(true));
