@@ -17,9 +17,11 @@ class PanelWriteTest {
         var used = List.of("board_a","board_c");
         var excluded = Set.of("board_b");
         var opened = List.of("board_a cam@ws","board_b cam@ws","board_c cam@ws");
-        assertEquals(excluded,PanelWriter.checkOpened(opened,"cam@ws",used,null,excluded));
+        var actual = PanelWriter.checkOpened(opened,"cam@ws",used,null,excluded);
+        assertEquals(excluded,actual.idle());
+        assertEquals(Set.copyOf(used),actual.loaded());
         assertTrue(PanelWriter.checkOpened(List.of("board_a cam@ws","aip_12345678 cam@ws"),
-                "cam@ws",used,"aip_12345678",excluded).isEmpty());
+                "cam@ws",used,"aip_12345678",excluded).idle().isEmpty());
         assertEquals("CAM_UNRELATED_JOB_OPEN", assertThrows(Fault.class,
                 () -> PanelWriter.checkOpened(opened,"cam@ws",used,null,Set.of())).getMessage());
         assertEquals("CAM_JOB_OTHER_SESSION", assertThrows(Fault.class,
@@ -118,10 +120,31 @@ class PanelWriteTest {
         assertThrows(Fault.class, () -> PanelLayout.verify(step,data));
     }
 
-    @Test void cannotMistakePartialOrFailedScriptForSuccess() {
-        assertEquals(List.of("0"),PanelBatch.answers(List.of("BEGIN","start0","done0 0 0","OK"),1));
-        assertThrows(Fault.class, () -> PanelBatch.answers(List.of("BEGIN","start0","done0 0"),1));
-        assertThrows(Fault.class, () -> PanelBatch.answers(List.of("BEGIN","start0","done0 30001","OK"),1));
+    @Test void cannotMistakePartialOrFailedScriptForSuccess() throws Exception {
+        var batch = new PanelBatch(dir,"check");
+        batch.command("COM get_units");
+        String done = "BEGIN\r\nstart0\r\ndone0 0 0\r\n";
+        assertEquals(List.of("0"),batch.parseReport(done + "OK\r\n"));
+        assertNull(batch.parseReport(done));
+        assertNull(batch.parseReport(done + "O"));
+        assertEquals("CAM_COMMAND_FAILED",assertThrows(Fault.class,
+                () -> batch.parseReport("BEGIN\nstart0\ndone0 30001\nOK\n")).getMessage());
+        for (String bad : List.of("BEGIN\nstart0\ndone1 0\nOK\n","BEGIN\nOK\n",done + "OK\nextra",
+                "BEGIN\nstart0\ndone0 bad\n","BEGIN\nstart1\ndone0 112002\n"))
+            assertEquals("CAM_SCRIPT_INCOMPLETE",assertThrows(Fault.class, () -> batch.parseReport(bad)).getMessage());
+    }
+
+    @Test void recognizesFailedEditorQueryWithoutWaitingForOk() throws Exception {
+        var batch = new PanelBatch(dir,"before-gate");
+        batch.command("COM info");
+        batch.command("COM list_open_jobs");
+        batch.command("COM editor_group,job=board_a,is_step=yes,name=pcs");
+        batch.command("COM editor_group,job=board_b,is_step=yes,name=pcs");
+        String prefix = "BEGIN\nstart0\ndone0 0 \nstart1\ndone1 0 \nstart2\ndone2 112";
+        assertNull(batch.parseReport(prefix));
+        assertNull(batch.parseReport(prefix + "002 \r"));
+        assertEquals("CAM_JOB_NOT_OPEN",assertThrows(Fault.class,
+                () -> batch.parseReport(prefix + "002 \r\n")).getMessage());
     }
 
     @Test void readOnlyByDefaultAndNeverWritesAnExistingOrArbitraryTarget() throws Exception {

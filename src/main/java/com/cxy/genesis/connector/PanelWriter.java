@@ -74,6 +74,7 @@ final class PanelWriter {
         }
         baseline = inventory();
         save(dir.resolve("source-before.json"), JSON.writeValueAsBytes(baseline));
+        prepareSources();
         var before = readSources("before");
         var profiles = new ArrayList<Size>();
         for (String src : sources) {
@@ -162,12 +163,45 @@ final class PanelWriter {
         check(baseline.equals(inventory()), DRIFT);
     }
 
+    private void listJobs(PanelBatch batch) throws Exception {
+        batch.query("jobs","-t root -d JOBS_LIST -m SCRIPT");
+        batch.command("COM list_open_jobs,file=" + PanelBatch.path(batch.dir.resolve("open.txt")));
+    }
+
+    private Opened inspect(PanelBatch batch) throws Exception {
+        var names = Gateway.fields(batch.dir.resolve("jobs.info")).get("gJOBS_LIST");
+        check(names != null && catalog.equals(new TreeSet<>(names)),DATABASE);
+        return checkOpened(Files.readAllLines(batch.dir.resolve("open.txt"),ISO_8859_1), session, sources,
+                identity == null ? null : job, excludedReads.keySet());
+    }
+
+    // Genesis 10 对未加载 Job 查询 editor_group 返回 112002。仅在首次写前通过只读 INFO 加载入选源。
+    private void prepareSources() throws Exception {
+        guard();
+        var scan = new PanelBatch(dir,"before-scan");
+        listJobs(scan);
+        scan.run(cam,session);
+        var opened = inspect(scan);
+        excludedReads.keySet().retainAll(opened.idle());
+        var missing = sources.stream().filter(src -> !opened.loaded().contains(src)).toList();
+        if (missing.isEmpty()) return;
+
+        guard();
+        var load = new PanelBatch(dir,"before-load");
+        for (String src : missing) load.query(src + "/matrix","-t matrix -e " + src + "/matrix");
+        listJobs(load);
+        load.run(cam,session);
+        check(inspect(load).loaded().containsAll(sources), "CAM_JOB_NOT_OPEN");
+        for (String src : missing) {
+            String expected = snapshots.get(sources.indexOf(src)).get("matrix");
+            check(sha256(load.dir.resolve(src + "/matrix.info")).equals(expected), DRIFT);
+        }
+    }
+
     private void gate(String stage) throws Exception {
         guard();
         var batch = new PanelBatch(dir,stage);
-        batch.query("jobs","-t root -d JOBS_LIST -m SCRIPT");
-        Path opened = batch.dir.resolve("open.txt");
-        batch.command("COM list_open_jobs,file=" + PanelBatch.path(opened));
+        listJobs(batch);
         for (String src : sources) batch.command("COM editor_group,job=" + src + ",is_step=yes,name=pcs");
         if (identity != null) {
             batch.expect("COM is_job_open,job=" + job,"yes");
@@ -175,28 +209,34 @@ final class PanelWriter {
         }
         var answers = batch.run(cam,session);
         for (int i = 0; i < sources.size(); i++) checkIdle(answers.get(i + 2));
-        var names = Gateway.fields(batch.dir.resolve("jobs.info")).get("gJOBS_LIST");
-        check(names != null && catalog.equals(new TreeSet<>(names)),DATABASE);
-        var idle = checkOpened(Files.readAllLines(opened,ISO_8859_1), session, sources,
-                identity == null ? null : job, excludedReads.keySet());
+        var opened = inspect(batch);
+        check(opened.loaded().containsAll(sources), "CAM_JOB_NOT_OPEN");
+        var idle = opened.idle();
         if (identity == null) excludedReads.keySet().retainAll(idle);
         if (!idle.isEmpty()) verifyExcluded(stage, idle);
         if (identity != null) verifyMatrix(batch.dir,created,layerCount);
     }
 
-    static Set<String> checkOpened(List<String> lines, String session, List<String> sources,
+    record Opened(Set<String> loaded, Set<String> idle) {}
+
+    static Opened checkOpened(List<String> lines, String session, List<String> sources,
                                    String target, Set<String> excluded) {
+        var loaded = new HashSet<String>();
         var idle = new LinkedHashSet<String>();
         for (String line : lines) {
             if (line.isBlank()) continue;
             var fields = line.strip().split("\\s+");
             check(fields.length == 2, "CAM_OPEN_LIST_INVALID");
             check(fields[1].equals(session), "CAM_JOB_OTHER_SESSION");
-            if (sources.contains(fields[0]) || fields[0].equals(target)) continue;
+            if (sources.contains(fields[0])) {
+                loaded.add(fields[0]);
+                continue;
+            }
+            if (fields[0].equals(target)) continue;
             check(excluded.contains(fields[0]), "CAM_UNRELATED_JOB_OPEN");
             idle.add(fields[0]);
         }
-        return idle;
+        return new Opened(loaded,idle);
     }
 
     static void checkIdle(String group) {

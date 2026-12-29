@@ -1,5 +1,7 @@
 package com.cxy.genesis.connector;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.nio.file.*;
 import java.util.*;
 
@@ -8,9 +10,10 @@ import static java.nio.charset.StandardCharsets.*;
 
 /** 一次 Gateway script_run。脚本由连接器按固定模板生成，不接受平台提供的命令文本。 */
 final class PanelBatch {
+    private static final Logger log = LoggerFactory.getLogger(PanelBatch.class);
     final Path dir;
     private final StringBuilder script = new StringBuilder("#!/bin/csh\n");
-    private int count;
+    private final List<String> commands = new ArrayList<>();
 
     PanelBatch(Path root, String stage) throws Exception {
         dir = Files.createDirectory(root.resolve(stage));
@@ -27,8 +30,10 @@ final class PanelBatch {
     void command(String cmd) {
         check(cmd.matches("[a-zA-Z0-9_,.=$:/ -]+") && (cmd.startsWith("COM ") || cmd.equals("AUX set_group,group=$grp")),
                 "CAM_INVALID_COMMAND");
-        script.append("echo start").append(count).append(" >> $report\n").append(cmd)
-                .append("\necho \"done").append(count++).append(" $STATUS $READANS\" >> $report\n")
+        int index = commands.size();
+        commands.add(cmd.split(",",2)[0]);
+        script.append("echo start").append(index).append(" >> $report\n").append(cmd)
+                .append("\necho \"done").append(index).append(" $STATUS $READANS\" >> $report\n")
                 .append("if ( $STATUS != 0 ) exit 1\n");
     }
 
@@ -72,30 +77,52 @@ final class PanelBatch {
         Path file = dir.resolve("run.csh"), report = dir.resolve("result");
         Files.writeString(file,script + "VON\necho OK >> $report\n",US_ASCII,StandardOpenOption.CREATE_NEW);
         check(session.matches("[\\w.-]+@[\\w.-]+") && session.equals(cam.run(dir,"WHO")), "CAM_SESSION_CHANGED");
-        check(cam.run(dir,session,"COM script_run,name=" + path(file) + ",params=").matches("0(?:\\s.*)?"),
-                "CAM_SCRIPT_FAILED");
+        boolean accepted = cam.run(dir,session,"COM script_run,name=" + path(file) + ",params=").matches("0(?:\\s.*)?");
         // 外层进程返回 0 时内部脚本可能仍在执行。缺少结束标记时禁止重放。
+        long size = 0;
         for (int i = 0; i < 300; i++) {
             if (Files.isRegularFile(report, LinkOption.NOFOLLOW_LINKS)) {
-                check(Files.size(report) <= 8_388_608, "CAM_REPORT_INVALID");
-                var lines = Files.readAllLines(report, ISO_8859_1);
-                if (!lines.isEmpty() && lines.getLast().equals("OK")) return answers(lines, count);
+                long current = Files.size(report);
+                check(current >= size && current <= 8_388_608, "CAM_REPORT_INVALID");
+                if (current > size) {
+                    size = current;
+                    var answers = parseReport(Files.readString(report, ISO_8859_1));
+                    if (accepted && answers != null) return answers;
+                }
             }
+            check(accepted, "CAM_SCRIPT_FAILED");
             Thread.sleep(150);
         }
-        throw new Fault("CAM_SCRIPT_INCOMPLETE");
+        throw new Fault("CAM_SCRIPT_TIMEOUT");
     }
 
-    static List<String> answers(List<String> lines, int count) {
-        check(lines.size() == 2 * count + 2 && lines.getFirst().equals("BEGIN") && lines.getLast().equals("OK"),
-                "CAM_SCRIPT_INCOMPLETE");
+    // 只解析已换行的记录，避免把分段写入的 112002 当成 1。返回 null 表示仍需等待。
+    List<String> parseReport(String text) {
+        int end = text.lastIndexOf('\n') + 1;
+        if (end == 0) return null;
+        var lines = text.substring(0,end).lines().toList();
+        check(lines.getFirst().equals("BEGIN"), "CAM_SCRIPT_INCOMPLETE");
         var result = new ArrayList<String>();
-        for (int i = 0; i < count; i++) {
-            var parts = lines.get(2*i + 2).strip().split("\\s+",3);
-            check(lines.get(2*i + 1).equals("start" + i) && parts.length >= 2
-                    && parts[0].equals("done" + i) && parts[1].equals("0"), "CAM_SCRIPT_FAILED");
-            result.add(parts.length == 3 ? parts[2] : "");
+        int pos = 1;
+        for (int i = 0; i < commands.size(); i++) {
+            if (pos == lines.size()) return null;
+            check(lines.get(pos++).equals("start" + i), "CAM_SCRIPT_INCOMPLETE");
+            if (pos == lines.size()) return null;
+            var parts = lines.get(pos++).strip().split("\\s+",3);
+            check(parts.length >= 2 && parts[0].equals("done" + i) && parts[1].matches("-?[0-9]+"),
+                    "CAM_SCRIPT_INCOMPLETE");
+            String answer = parts.length == 3 ? parts[2] : "";
+            if (!parts[1].equals("0")) {
+                // 原始 READANS 留在本机 result。日志只显示短数值或空值，避免泄露工程参数。
+                log.warn("Genesis stage={} index={} command={} STATUS={} READANS={}",
+                        dir.getFileName(),i,commands.get(i),parts[1],
+                        answer.isEmpty() ? "<empty>" : answer.matches("-?[0-9]{1,10}") ? answer : "<redacted>");
+                throw new Fault(parts[1].equals("112002") ? "CAM_JOB_NOT_OPEN" : "CAM_COMMAND_FAILED");
+            }
+            result.add(answer);
         }
+        if (pos == lines.size()) return null;
+        check(lines.size() == pos + 1 && lines.get(pos).equals("OK") && end == text.length(), "CAM_SCRIPT_INCOMPLETE");
         return result;
     }
 }
