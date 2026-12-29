@@ -25,6 +25,7 @@ class PanelCloseTest {
             set gROWdrl_end = ('' '' sld)
             """;
     private static final String PROFILE = """
+            set gIS_CHANGED = no
             set gDATUMx = 0
             set gDATUMy = 0
             set gPROF_LIMITSxmin = 0
@@ -44,6 +45,9 @@ class PanelCloseTest {
     private final List<String> closes = new ArrayList<>();
     private boolean open, changed, staleList, refuseClose, otherSession, wrongLock, badPanel;
     private String busy = "";
+    private final Map<String,String> groups = new HashMap<>();
+    private boolean release, duplicate, dirty, changedAfterSave;
+    private String overrideStage = "", overrideStep = "set_1", overrideGroup = "7";
 
     @BeforeEach void setup() throws Exception {
         Files.createDirectories(root.resolve("fw/jobs/board"));
@@ -92,6 +96,8 @@ class PanelCloseTest {
         if (stage.equals("close-gate") && wrongLock) Files.writeString(root.resolve("panel-write.lock"),"other");
         var lines = Files.readAllLines(dir.resolve("run.csh"));
         var result = new StringBuilder("BEGIN\n");
+        String editing = "", grp = "";
+        boolean pageClosed = false;
         int i = 0;
         for (int n = 0; n < lines.size(); n++) {
             String cmd = lines.get(n);
@@ -107,20 +113,42 @@ class PanelCloseTest {
                 Files.writeString(dir.resolve("open.txt"),"board cam@ws\n" +
                         (open || last && staleList ? JOB + " " + owner + "\n" : ""));
             } else if (cmd.startsWith("COM is_job_open,")) answer = open ? "yes" : "no";
-            else if (cmd.startsWith("COM editor_group,")) {
-                answer = last && cmd.endsWith("name=" + busy) ? "0" : "-1";
-                if (last) assertEquals("if ( \"$READANS\" != \"-1\" ) exit 1",lines.get(n + 3));
+            else if (cmd.startsWith("COM open_entity,")) {
+                editing = stage.substring(4);
+                assertTrue(cmd.contains(",name=" + editing + ","));
+                grp = editing.equals("set_1") || duplicate ? "0" : "1";
+                answer = grp;
+                groups.put(editing,grp);
+            } else if (cmd.equals("COM editor_page_close")) {
+                pageClosed = true;
+                if (release) groups.remove(editing);
+            } else if (cmd.startsWith("COM editor_group,")) {
+                String step = cmd.substring(cmd.lastIndexOf('=')+1);
+                answer = groups.getOrDefault(step,"-1");
+                if (last && step.equals(busy)) answer = "0";
+                if (stage.equals(overrideStage) && step.equals(overrideStep) &&
+                        (!stage.startsWith("add-") || pageClosed)) answer = overrideGroup;
+                if (last || stage.equals("reopen")) {
+                    boolean released = overrideStage.equals("gate-panel") && overrideGroup.equals("-1")
+                            && step.equals(overrideStep);
+                    String expected = last || released ? "-1" : groups.getOrDefault(step,"-1");
+                    assertEquals("if ( \"$READANS\" != \"" + expected + "\" ) exit 1",lines.get(n + 3));
+                }
             } else if (cmd.startsWith("COM close_job,")) {
                 assertEquals("COM close_job,job=" + JOB,cmd);
                 closes.add(stage);
+                groups.clear();
                 open = last && refuseClose;
             } else if (cmd.startsWith("COM open_job,")) {
                 assertEquals("reopen",stage);
                 open = true;
             }
             result.append("start").append(i).append("\ndone").append(i++).append(" 0 ").append(answer).append('\n');
-            if (last && lines.get(n + 3).startsWith("if ( \"$READANS\" != ") &&
-                    !lines.get(n + 3).contains("\"" + answer + "\"")) {
+            String condition = lines.get(n + 3).replace("$grp",grp);
+            if (cmd.startsWith("COM editor_group,") && pageClosed)
+                assertTrue(condition.contains("&&") && condition.contains("\"-1\""));
+            if ((last || cmd.startsWith("COM editor_group,")) && condition.startsWith("if ( \"$READANS\" != ") &&
+                    !condition.contains("\"" + answer + "\"")) {
                 Files.writeString(dir.resolve("result"),result);
                 return "0";
             }
@@ -138,10 +166,12 @@ class PanelCloseTest {
                             "set gCOLstep_name = (" + String.join(" ",steps) + ")\n";
             case "step.info", "panel.info", "set_1.info" -> {
                 if (parent.equals("board") || parent.equals("pcs_1")) yield PCS;
-                boolean panel = parent.endsWith("panel") || out.endsWith("panel.info");
+                boolean panel = parent.equals("add-panel") || out.endsWith("panel.info");
                 String child = panel ? "set_1" : "pcs_1";
-                if (badPanel && out.endsWith("panel.info")) child = "unexpected";
+                if (badPanel && stage.equals("reopen") && out.endsWith("panel.info")) child = "unexpected";
                 StringBuilder sr = new StringBuilder(PROFILE + "set gNUM_SR = 1\nset gSRstep = " + child + "\n");
+                if (dirty && parent.equals("add-set_1")) sr = new StringBuilder(sr.toString().replace("= no","= yes"));
+                if (changedAfterSave && stage.equals("reopen-gate")) sr.append("set gATTRval = modified\n");
                 for (String key : List.of("SRxa","SRya","SRangle","SRdx","SRdy","SRxmin","SRymin"))
                     sr.append("set g").append(key).append(" = 0\n");
                 yield sr + "set gSRnx = 1\nset gSRny = 1\nset gSRmirror = no\nset gREPEATmirror = no\n" +
@@ -157,6 +187,52 @@ class PanelCloseTest {
         assertEquals(List.of("after","close-gate","close"),stages.subList(stages.size()-3,stages.size()));
         assertFalse(open);
         assertTrue(Files.notExists(root.resolve("panel-write.lock")));
+    }
+
+    @Test void immediateReleaseStillWorks() throws Exception {
+        release = true;
+        assertTrue(writer.execute().path("reopened").asBoolean());
+        assertEquals(List.of("reopen","close"),closes);
+    }
+
+    private void blockedBeforeReopen() {
+        assertEquals("CAM_TARGET_EDITOR_BUSY",assertThrows(Fault.class,writer::execute).getMessage());
+        assertTrue(closes.isEmpty());
+        assertTrue(open && Files.exists(root.resolve("panel-write.lock")));
+    }
+
+    @ParameterizedTest @ValueSource(strings={"add-set_1","gate-panel","reopen-gate","reopen"})
+    void unexpectedGroupNeverCloses(String stage) {
+        overrideStage = stage;
+        blockedBeforeReopen();
+    }
+
+    @Test void zeroOnPcsNeverBelongsToWriter() {
+        overrideStage = "reopen";
+        overrideStep = "pcs_1";
+        overrideGroup = "0";
+        blockedBeforeReopen();
+    }
+
+    @Test void releasedAndReusedGroupIsNotOurs() {
+        overrideStage = "gate-panel";
+        overrideGroup = "-1";
+        blockedBeforeReopen();
+    }
+
+    @Test void duplicateGroupFailsClosed() {
+        duplicate = true;
+        blockedBeforeReopen();
+    }
+
+    @Test void dirtyStepFailsClosed() {
+        dirty = true;
+        blockedBeforeReopen();
+    }
+
+    @Test void changedStepWithSameGroupFailsClosed() {
+        changedAfterSave = true;
+        blockedBeforeReopen();
     }
 
     private void blocked(String code, boolean attemptedClose) {

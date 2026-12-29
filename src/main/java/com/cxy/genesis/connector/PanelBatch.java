@@ -29,7 +29,7 @@ final class PanelBatch {
         return path;
     }
 
-    void command(String cmd) {
+    int command(String cmd) {
         check(cmd.matches("[a-zA-Z0-9_,.=$:/ -]+") && (cmd.startsWith("COM ") || cmd.equals("AUX set_group,group=$grp")),
                 "CAM_INVALID_COMMAND");
         int index = commands.size();
@@ -37,6 +37,7 @@ final class PanelBatch {
         script.append("echo start").append(index).append(" >> $report\n").append(cmd)
                 .append("\necho \"done").append(index).append(" $STATUS $READANS\" >> $report\n")
                 .append("if ( $STATUS != 0 ) exit 1\n");
+        return index;
     }
 
     void expect(String cmd, String answer) {
@@ -58,10 +59,14 @@ final class PanelBatch {
         script.append("if ( ! -e ").append(path(out)).append(" ) exit 1\n");
     }
 
-    void edit(String job, String name, PanelLayout.Step step) {
+    // 只用同一份完整回执中的 open_entity 和关页后查询建立关联，不从历史文件恢复所有权。
+    private int opened = -1, closed = -1;
+
+    int edit(String job, String name, PanelLayout.Step step) {
+        check(opened == -1, "CAM_INVALID_COMMAND");
         String group = "COM editor_group,job=" + job + ",is_step=yes,name=" + name;
-        expect(group, "-1");
-        command("COM open_entity,job=" + job + ",type=step,name=" + name + ",iconic=no");
+        expect(group, "-1", "CAM_TARGET_EDITOR_BUSY");
+        opened = command("COM open_entity,job=" + job + ",type=step,name=" + name + ",iconic=no");
         script.append("set grp = \"$READANS\"\nif ( \"$grp\" == \"\" ) exit 1\nif ( $grp < 0 ) exit 1\n");
         scoped(group,"units,type=mm");
         expect("COM get_units","mm");
@@ -72,6 +77,9 @@ final class PanelBatch {
                     row.child(),row.anchorX(),row.anchorY(),row.clockwise()));
         }
         scoped(group,"editor_page_close");
+        closed = command(group);
+        script.append("if ( \"$READANS\" != \"-1\" && \"$READANS\" != \"$grp\" ) exit 1\n");
+        return closed;
     }
 
     private void scoped(String group, String operation) {
@@ -129,6 +137,9 @@ final class PanelBatch {
             }
             var rule = expected.get(i);
             if (rule != null) check(rule.value().equals(answer),rule.code());
+            if (i == opened) check(answer.matches("0|[1-9][0-9]{0,8}"),"CAM_TARGET_EDITOR_BUSY");
+            if (i > opened && i <= closed && commands.get(i).equals("COM editor_group"))
+                check(answer.equals(result.get(opened)) || i == closed && "-1".equals(answer),"CAM_TARGET_EDITOR_BUSY");
             result.add(answer);
         }
         if (pos == lines.size()) return null;

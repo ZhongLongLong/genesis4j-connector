@@ -26,6 +26,9 @@ final class PanelWriter {
     private final Map<String,Source> excludedReads = new HashMap<>();
     private final List<Map<String,String>> snapshots = new ArrayList<>();
     private final Set<String> created = new LinkedHashSet<>();
+    // 仅在本次创建至首次重开之间有效。Genesis 10 关页后可能仍保留组号（包括 0）。
+    private record Residual(String group, String savedStepHash) {}
+    private final Map<String,Residual> residuals = new LinkedHashMap<>();
     private final Set<String> catalog = new TreeSet<>();
     private Map<Path,String> baseline;
     private Object identity;
@@ -208,7 +211,20 @@ final class PanelWriter {
             batch.expect("COM is_job_open,job=" + job,"yes");
             matrix(batch);
         }
+        var groupQueries = new HashMap<String,Integer>();
+        for (String step : residuals.keySet()) {
+            batch.query(step,"-t step -e " + job + "/" + step);
+            groupQueries.put(step,batch.command(editorGroup(step)));
+        }
         var answers = batch.run(cam,session);
+        for (var it = residuals.entrySet().iterator(); it.hasNext();) {
+            var entry = it.next();
+            var info = batch.dir.resolve(entry.getKey()+".info");
+            check(sha256(info).equals(entry.getValue().savedStepHash()), "CAM_TARGET_EDITOR_BUSY");
+            String current = answers.get(groupQueries.get(entry.getKey()));
+            if ("-1".equals(current)) it.remove();
+            else check(current.equals(entry.getValue().group()), "CAM_TARGET_EDITOR_BUSY");
+        }
         for (int i = 0; i < sources.size(); i++) checkIdle(answers.get(i + 2));
         var opened = inspect(batch);
         check(opened.loaded().containsAll(sources), "CAM_JOB_NOT_OPEN");
@@ -352,23 +368,37 @@ final class PanelWriter {
         fresh(name);
         var b = new PanelBatch(dir,"add-" + name);
         b.command("COM create_entity,job=" + job + ",is_fw=no,type=step,name=" + name + ",db=" + database + ",fw_type=form");
-        b.edit(job,name,step);
+        int afterClose = b.edit(job,name,step);
         b.command("COM save_job,job=" + job);
         b.query("step","-t step -e " + job + "/" + name);
-        b.run(cam,session);
-        verify(step,Gateway.fields(b.dir.resolve("step.info")));
+        var answers = b.run(cam,session);
+        var info = b.dir.resolve("step.info");
+        var fields = Gateway.fields(info);
+        verify(step,fields);
+        String group = answers.get(afterClose);
+        if (!"-1".equals(group)) {
+            check(List.of("no").equals(fields.get("gIS_CHANGED"))
+                    && residuals.values().stream().noneMatch(r -> group.equals(r.group())), "CAM_TARGET_EDITOR_BUSY");
+            residuals.put(name,new Residual(group,sha256(info)));
+        }
         created.add(name);
     }
 
-    // 两次关闭都只针对本次新建且已保存的目标。编辑组检查与关闭在同一脚本中，组号 0 也必须拦截。
+    private String editorGroup(String step) {
+        return "COM editor_group,job=" + job + ",is_step=yes,name=" + step;
+    }
+
+    // 两次关闭都只针对本次新建且已保存的目标。关前在同一脚本中再次核对，PCS 和重开后的所有 Step 必须空闲。
     private void appendTargetClose(PanelBatch b) throws Exception {
         guard();
         check(identity != null && created.contains("panel") && Files.isRegularFile(dir.resolve("create.attempt"),
                 LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(station.panelLock(), LinkOption.NOFOLLOW_LINKS)
                 && job.equals(Files.readString(station.panelLock())), "CAM_PANEL_LOCKED");
         b.expect("COM is_job_open,job=" + job,"yes","CAM_JOB_NOT_OPEN");
-        for (String step : created)
-            b.expect("COM editor_group,job=" + job + ",is_step=yes,name=" + step,"-1","CAM_TARGET_EDITOR_BUSY");
+        for (String step : created) {
+            var own = residuals.get(step);
+            b.expect(editorGroup(step),own == null ? "-1" : own.group(),"CAM_TARGET_EDITOR_BUSY");
+        }
         b.command("COM close_job,job=" + job);
         b.expect("COM is_job_open,job=" + job,"no","CAM_TARGET_CLOSE_FAILED");
     }
@@ -389,6 +419,7 @@ final class PanelWriter {
         gate("reopen-gate");
         var b = new PanelBatch(dir,"reopen");
         appendTargetClose(b);
+        residuals.clear();
         b.command("COM open_job,job=" + job);
         b.expect("COM is_job_open,job=" + job,"yes");
         for (int i = 0; i < sources.size(); i++) capture(b,job,pcs(i),pcs(i),layerCount);
