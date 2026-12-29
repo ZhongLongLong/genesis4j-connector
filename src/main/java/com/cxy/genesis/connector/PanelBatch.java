@@ -14,6 +14,8 @@ final class PanelBatch {
     final Path dir;
     private final StringBuilder script = new StringBuilder("#!/bin/csh\n");
     private final List<String> commands = new ArrayList<>();
+    private record Expected(String value, String code) {}
+    private final Map<Integer,Expected> expected = new HashMap<>();
 
     PanelBatch(Path root, String stage) throws Exception {
         dir = Files.createDirectory(root.resolve(stage));
@@ -40,6 +42,12 @@ final class PanelBatch {
     void expect(String cmd, String answer) {
         command(cmd);
         script.append("if ( \"$READANS\" != \"").append(answer).append("\" ) exit 1\n");
+    }
+
+    // 固定应答同时在脚本内拦截、在 Java 中核对。脚本因不匹配退出时不会写 OK。
+    void expect(String cmd, String answer, String code) {
+        expected.put(commands.size(),new Expected(answer,code));
+        expect(cmd,answer);
     }
 
     void query(String name, String args) throws Exception {
@@ -119,6 +127,8 @@ final class PanelBatch {
                         answer.isEmpty() ? "<empty>" : answer.matches("-?[0-9]{1,10}") ? answer : "<redacted>");
                 throw new Fault(parts[1].equals("112002") ? "CAM_JOB_NOT_OPEN" : "CAM_COMMAND_FAILED");
             }
+            var rule = expected.get(i);
+            if (rule != null) check(rule.value().equals(answer),rule.code());
             result.add(answer);
         }
         if (pos == lines.size()) return null;

@@ -25,7 +25,7 @@ final class PanelWriter {
     private final List<String> sources;
     private final Map<String,Source> excludedReads = new HashMap<>();
     private final List<Map<String,String>> snapshots = new ArrayList<>();
-    private final Set<String> created = new HashSet<>();
+    private final Set<String> created = new LinkedHashSet<>();
     private final Set<String> catalog = new TreeSet<>();
     private Map<Path,String> baseline;
     private Object identity;
@@ -94,6 +94,7 @@ final class PanelWriter {
         for (var entry : steps.entrySet()) build(entry.getKey(),entry.getValue());
         reopen(steps,before);
         readSources("after");
+        closeVerifiedTarget();
         guard();
         Files.delete(lock);
         return object().put("job",job).put("step","panel").put("libraryId",station.libraryIds().getFirst())
@@ -211,18 +212,20 @@ final class PanelWriter {
         for (int i = 0; i < sources.size(); i++) checkIdle(answers.get(i + 2));
         var opened = inspect(batch);
         check(opened.loaded().containsAll(sources), "CAM_JOB_NOT_OPEN");
+        if (identity != null) check(opened.targetOpen(), "CAM_JOB_NOT_OPEN");
         var idle = opened.idle();
         if (identity == null) excludedReads.keySet().retainAll(idle);
         if (!idle.isEmpty()) verifyExcluded(stage, idle);
         if (identity != null) verifyMatrix(batch.dir,created,layerCount);
     }
 
-    record Opened(Set<String> loaded, Set<String> idle) {}
+    record Opened(Set<String> loaded, Set<String> idle, boolean targetOpen) {}
 
     static Opened checkOpened(List<String> lines, String session, List<String> sources,
                                    String target, Set<String> excluded) {
         var loaded = new HashSet<String>();
         var idle = new LinkedHashSet<String>();
+        boolean targetOpen = false;
         for (String line : lines) {
             if (line.isBlank()) continue;
             var fields = line.strip().split("\\s+");
@@ -232,11 +235,15 @@ final class PanelWriter {
                 loaded.add(fields[0]);
                 continue;
             }
-            if (fields[0].equals(target)) continue;
+            if (fields[0].equals(target)) {
+                check(!targetOpen, "CAM_OPEN_LIST_INVALID");
+                targetOpen = true;
+                continue;
+            }
             check(excluded.contains(fields[0]), "CAM_UNRELATED_JOB_OPEN");
             idle.add(fields[0]);
         }
-        return new Opened(loaded,idle);
+        return new Opened(loaded,idle,targetOpen);
     }
 
     static void checkIdle(String group) {
@@ -353,11 +360,35 @@ final class PanelWriter {
         created.add(name);
     }
 
+    // 两次关闭都只针对本次新建且已保存的目标。编辑组检查与关闭在同一脚本中，组号 0 也必须拦截。
+    private void appendTargetClose(PanelBatch b) throws Exception {
+        guard();
+        check(identity != null && created.contains("panel") && Files.isRegularFile(dir.resolve("create.attempt"),
+                LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(station.panelLock(), LinkOption.NOFOLLOW_LINKS)
+                && job.equals(Files.readString(station.panelLock())), "CAM_PANEL_LOCKED");
+        b.expect("COM is_job_open,job=" + job,"yes","CAM_JOB_NOT_OPEN");
+        for (String step : created)
+            b.expect("COM editor_group,job=" + job + ",is_step=yes,name=" + step,"-1","CAM_TARGET_EDITOR_BUSY");
+        b.command("COM close_job,job=" + job);
+        b.expect("COM is_job_open,job=" + job,"no","CAM_TARGET_CLOSE_FAILED");
+    }
+
+    // 只在重开回读和源复核全部成功后执行。关闭后不再对目标查询 INFO，以免将它重新加载。
+    private void closeVerifiedTarget() throws Exception {
+        gate("close-gate");
+        var b = new PanelBatch(dir,"close");
+        appendTargetClose(b);
+        var file = b.dir.resolve("open.txt");
+        b.command("COM list_open_jobs,file=" + PanelBatch.path(file));
+        b.run(cam,session);
+        var opened = checkOpened(Files.readAllLines(file,ISO_8859_1),session,sources,job,excludedReads.keySet());
+        check(!opened.targetOpen() && opened.loaded().containsAll(sources), "CAM_TARGET_CLOSE_FAILED");
+    }
+
     private void reopen(Map<String,Step> steps, Path before) throws Exception {
         gate("reopen-gate");
         var b = new PanelBatch(dir,"reopen");
-        b.command("COM close_job,job=" + job);
-        b.expect("COM is_job_open,job=" + job,"no");
+        appendTargetClose(b);
         b.command("COM open_job,job=" + job);
         b.expect("COM is_job_open,job=" + job,"yes");
         for (int i = 0; i < sources.size(); i++) capture(b,job,pcs(i),pcs(i),layerCount);
