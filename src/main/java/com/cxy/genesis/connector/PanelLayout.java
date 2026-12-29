@@ -8,7 +8,12 @@ import static com.cxy.genesis.connector.Json.*;
 /** 任务只描述几何和已读取的源，禁止接收脚本、目标 Step 名或数据库路径。所有长度均为毫米。 */
 record PanelLayout(int version, String unit, double widthMm, double heightMm, double gapMm,
                    List<SetSpec> sets, List<Placement> placements) {
-    record Source(UUID readId, String job, String step) {}
+    record Source(UUID readId, String job, String step) {
+        Source {
+            check(readId != null && job != null && job.matches("[a-z0-9][a-z0-9_]{0,30}")
+                    && !job.startsWith("aip_") && "pcs".equals(step), INVALID);
+        }
+    }
     record Piece(double xMm, double yMm, int rotationDeg) {}
     record SetSpec(Source source, double widthMm, double heightMm, List<Piece> pieces) {}
     record Placement(int setIndex, double xMm, double yMm, int rotationDeg) {}
@@ -32,8 +37,7 @@ record PanelLayout(int version, String unit, double widthMm, double heightMm, do
             int count = plan.placements.size();
             for (var set : plan.sets) {
                 var src = set.source;
-                check(src.job.matches("[a-z0-9][a-z0-9_]{0,30}") && !src.job.startsWith("aip_")
-                        && "pcs".equals(src.step) && sources.add(src.job) && !set.pieces.isEmpty(), INVALID);
+                check(sources.add(src.job) && !set.pieces.isEmpty(), INVALID);
                 count += set.pieces.size();
             }
             check(count <= 5000, INVALID);

@@ -27,6 +27,7 @@
 
 - `target` 包含逻辑库、由任务 UUID 前八位生成的新 Job 名和固定 Step `panel`。连接器不接受任意目标名。遇同名工程立即停止。
 - `layout.version=1`，毫米，向右、向上为正，角度逆时针。`sets[]` 提供源 Job、Step、生产取图 readId、未旋转的 SET 宽高和各 PCS 外框中心及方向。`placements[]` 使用从零开始的 setIndex，坐标为 SET 旋转后左下角，已含工艺边。连接器按真实 Profile 尺寸换算锚点，转换为 Gateway 顺时针角。回读容差为 0.01 mm。
+- Genesis 的 INFO 查询可能在内存里保留已取图的工程。当本张方案只选用部分型号时，AI 随任务单独发送 `excludedReads`，列出同一拼板任务中未上板的取图引用。只有预检时已加载、属于当前会话、能在本机核对生产取图回执与矩阵、只有 pcs 且编辑组为 -1 的这类工程才允许保留。它们不参与建层、复制、排版、保存或关闭。旧版 AI 未提供这些引用时仍按原规则拦截。
 - 仅在第一步取图的工作站及原工作目录操作。连接器将原 `task-<readId>-1` 的 manifest 和 receipt 与本次全套 INFO 核对。写前查库、会话、目标重名和依赖，复制前重新检查目标矩阵及磁盘。编辑命令绑定本次打开的目标组。保存并重开后复核副本的板框、图元和刀具、两级片位和数量，以及源 INFO 和持久化文件摘要。
 - 工作目录下 `task-<导入任务号>-1` 留存片位、脚本、分阶段 result、INFO 和最终 receipt。不要外发客户图形、会话或库路径。回传排障信息时提供任务号、目标 Job、错误码和最后完成的阶段即可。
 
@@ -36,7 +37,11 @@
 | --- | --- |
 | 未声明 WRITE_PANEL | 核对新版代码、物理库参数、唯一会话、连接器登记和工作目录中的锁。 |
 | CAM_SNAPSHOT_MISSING 或 CAM_SOURCE_CHANGED | 核查第一步工作站、读图任务清单及源工程。若已变化，重新生产取图并生成新方案。 |
-| CAM_SESSION_BUSY 或 CAM_DATABASE_MISMATCH | 让现场人员核实会话、打开列表、单库目录和目标重名。不要强制关闭他人编辑器。 |
+| CAM_SESSION_BUSY（旧版） | 检查任务目录中的 `before-gate/open.txt` 和 `result`，若脚本未启动则核对 WHO。 |
+| CAM_SESSION_CHANGED 或 CAM_JOB_OTHER_SESSION | 核对 Gateway WHO 只返回配置的会话，且打开列表中的工程均属于该会话。不要强制关闭他人编辑器。 |
+| CAM_OPEN_LIST_INVALID 或 CAM_UNRELATED_JOB_OPEN | 对照 `open.txt` 检查每行是否为工程名和会话名两列。请现场人员核实本次任务以外的工程，确认无未保存工作后再处理。 |
+| CAM_PCS_EDITOR_BUSY | 在相应阶段的 run.csh 与 result 中核对 editor_group 对应的行。-1 才表示未编辑，0 仍是有效编辑组。 |
+| CAM_DATABASE_MISMATCH | 核实单库目录、打开的工程是否在该库、目标名是否冲突。 |
 | CAM_LAYOUT_INVALID 或 CAM_MATRIX_UNSUPPORTED | 检查尺寸、重复片位、外接框冲突、基准和矩阵层序。不要靠缩放单板或跳过校验解决。 |
 | FAILED 且明确提示未创建 | 排除前置问题后才可在同一方案重试。 |
 | REVIEW_REQUIRED、任务中断、无完整回执或存在 panel-write.lock | 停止再次派单。保留 pending.json、锁及任务目录，核实脚本是否仍在执行、有无弹窗，按目标名只读核对实际工程及原始工程。写入未确认时不会自动重放或清理。 |

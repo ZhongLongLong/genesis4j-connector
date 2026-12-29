@@ -13,6 +13,26 @@ import static org.junit.jupiter.api.Assertions.*;
 class PanelWriteTest {
     @TempDir Path dir;
 
+    @Test void sameBatchReadMayStayLoadedWithoutBeingPlaced() {
+        var used = List.of("board_a","board_c");
+        var excluded = Set.of("board_b");
+        var opened = List.of("board_a cam@ws","board_b cam@ws","board_c cam@ws");
+        assertEquals(excluded,PanelWriter.checkOpened(opened,"cam@ws",used,null,excluded));
+        assertTrue(PanelWriter.checkOpened(List.of("board_a cam@ws","aip_12345678 cam@ws"),
+                "cam@ws",used,"aip_12345678",excluded).isEmpty());
+        assertEquals("CAM_UNRELATED_JOB_OPEN", assertThrows(Fault.class,
+                () -> PanelWriter.checkOpened(opened,"cam@ws",used,null,Set.of())).getMessage());
+        assertEquals("CAM_JOB_OTHER_SESSION", assertThrows(Fault.class,
+                () -> PanelWriter.checkOpened(List.of("board_b other@ws"),"cam@ws",used,null,excluded)).getMessage());
+        assertEquals("CAM_OPEN_LIST_INVALID", assertThrows(Fault.class,
+                () -> PanelWriter.checkOpened(List.of("board_b"),"cam@ws",used,null,excluded)).getMessage());
+        assertThrows(Fault.class, () -> PanelWriter.checkOpened(List.of("aip_12345678 cam@ws"),
+                "cam@ws",used,null,excluded));
+        PanelWriter.checkIdle("-1");
+        for (String group : List.of("0","2",""))
+            assertEquals("CAM_PCS_EDITOR_BUSY",assertThrows(Fault.class, () -> PanelWriter.checkIdle(group)).getMessage());
+    }
+
     @Test void replaysAllFiveSampleSetsAndChecksFirstPcsOfEach() throws Exception {
         var sample = read(Path.of("manual-tests/genesis10-panel/example.json"));
         var panel = sample.path("panel");

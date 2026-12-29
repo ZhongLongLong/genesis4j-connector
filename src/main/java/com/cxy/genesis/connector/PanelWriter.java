@@ -12,7 +12,7 @@ import static java.nio.charset.StandardCharsets.ISO_8859_1;
 /** 仅适配 Windows 实测的 Genesis 10 单库、双面板和零基准 PCS。原工程仅作 INFO 查询或复制来源。 */
 final class PanelWriter {
     private static final String DATABASE = "CAM_DATABASE_MISMATCH", MATRIX = "CAM_MATRIX_UNSUPPORTED",
-            DRIFT = "CAM_SOURCE_CHANGED", VERIFY = "CAM_PANEL_VERIFY", BUSY = "CAM_SESSION_BUSY";
+            DRIFT = "CAM_SOURCE_CHANGED", VERIFY = "CAM_PANEL_VERIFY";
     private static final List<String> LAYERS = List.of("cmp","sld","drill","cutout");
     private static final List<String> TYPES = List.of("signal","signal","drill","rout");
     private static final List<String> FILES = List.of("matrix","step","profile","layer-0","layer-1","layer-2","tools-2","layer-3");
@@ -23,6 +23,7 @@ final class PanelWriter {
     private final String session, database, job;
     private final PanelLayout plan;
     private final List<String> sources;
+    private final Map<String,Source> excludedReads = new HashMap<>();
     private final List<Map<String,String>> snapshots = new ArrayList<>();
     private final Set<String> created = new HashSet<>();
     private final Set<String> catalog = new TreeSet<>();
@@ -50,6 +51,15 @@ final class PanelWriter {
         target = jobs.resolve(job);
         plan = PanelLayout.parse(task.path("layout"));
         sources = plan.sets().stream().map(s -> s.source().job()).toList();
+        if (task.has("excludedReads")) {
+            var excluded = task.path("excludedReads");
+            check(excluded.isArray() && sources.size() + excluded.size() <= 20, "CAM_LAYOUT_INVALID");
+            for (var node : excluded) {
+                var src = JSON.convertValue(node,Source.class);
+                check(src != null && !sources.contains(src.job()) && excludedReads.put(src.job(),src) == null,
+                        "CAM_LAYOUT_INVALID");
+            }
+        }
     }
 
     ObjectNode execute() throws Exception {
@@ -57,7 +67,11 @@ final class PanelWriter {
         check(Files.notExists(lock), "CAM_PANEL_LOCKED");
         catalog.addAll(library());
         check(!catalog.contains(job) && Files.notExists(target) && catalog.containsAll(sources), DATABASE);
-        for (var set : plan.sets()) snapshots.add(snapshot(set.source()));
+        for (var set : plan.sets()) {
+            var files = snapshot(set.source());
+            if (files.containsKey("layer-3")) layerCount = 4;
+            snapshots.add(files);
+        }
         baseline = inventory();
         save(dir.resolve("source-before.json"), JSON.writeValueAsBytes(baseline));
         var before = readSources("before");
@@ -106,7 +120,6 @@ final class PanelWriter {
         }
         boolean cutout = hashes.containsKey("layer-3");
         check(hashes.size() == (cutout ? 8 : 7), MATRIX);
-        if (cutout) layerCount = 4;
         return hashes;
     }
 
@@ -155,21 +168,61 @@ final class PanelWriter {
         batch.query("jobs","-t root -d JOBS_LIST -m SCRIPT");
         Path opened = batch.dir.resolve("open.txt");
         batch.command("COM list_open_jobs,file=" + PanelBatch.path(opened));
-        for (String src : sources) batch.expect("COM editor_group,job=" + src + ",is_step=yes,name=pcs","-1");
+        for (String src : sources) batch.command("COM editor_group,job=" + src + ",is_step=yes,name=pcs");
         if (identity != null) {
             batch.expect("COM is_job_open,job=" + job,"yes");
             matrix(batch);
         }
-        batch.run(cam,session);
+        var answers = batch.run(cam,session);
+        for (int i = 0; i < sources.size(); i++) checkIdle(answers.get(i + 2));
         var names = Gateway.fields(batch.dir.resolve("jobs.info")).get("gJOBS_LIST");
         check(names != null && catalog.equals(new TreeSet<>(names)),DATABASE);
-        for (String line : Files.readAllLines(opened,ISO_8859_1)) {
+        var idle = checkOpened(Files.readAllLines(opened,ISO_8859_1), session, sources,
+                identity == null ? null : job, excludedReads.keySet());
+        if (identity == null) excludedReads.keySet().retainAll(idle);
+        if (!idle.isEmpty()) verifyExcluded(stage, idle);
+        if (identity != null) verifyMatrix(batch.dir,created,layerCount);
+    }
+
+    static Set<String> checkOpened(List<String> lines, String session, List<String> sources,
+                                   String target, Set<String> excluded) {
+        var idle = new LinkedHashSet<String>();
+        for (String line : lines) {
             if (line.isBlank()) continue;
             var fields = line.strip().split("\\s+");
-            check(fields.length == 2 && fields[1].equals(session)
-                    && (sources.contains(fields[0]) || identity != null && job.equals(fields[0])),BUSY);
+            check(fields.length == 2, "CAM_OPEN_LIST_INVALID");
+            check(fields[1].equals(session), "CAM_JOB_OTHER_SESSION");
+            if (sources.contains(fields[0]) || fields[0].equals(target)) continue;
+            check(excluded.contains(fields[0]), "CAM_UNRELATED_JOB_OPEN");
+            idle.add(fields[0]);
         }
-        if (identity != null) verifyMatrix(batch.dir,created,layerCount);
+        return idle;
+    }
+
+    static void checkIdle(String group) {
+        check("-1".equals(group), "CAM_PCS_EDITOR_BUSY");
+    }
+
+    // INFO 会把单板加载到内存。只核实本次落选且仍打开的 Job，绝不将其加入复制、建层或保存列表。
+    private void verifyExcluded(String stage, Set<String> idle) throws Exception {
+        var b = new PanelBatch(dir,stage + "-excluded");
+        var files = new HashMap<String,Map<String,String>>();
+        for (String name : idle) {
+            check(catalog.contains(name), DATABASE);
+            files.put(name,snapshot(excludedReads.get(name)));
+            b.command("COM editor_group,job=" + name + ",is_step=yes,name=pcs");
+            b.query(name + "/matrix","-t matrix -e " + name + "/matrix");
+        }
+        var answers = b.run(cam,session);
+        int i = 0;
+        for (String name : idle) {
+            checkIdle(answers.get(i));
+            i += 2;
+            var folder = b.dir.resolve(name);
+            var hashes = files.get(name);
+            check(sha256(folder.resolve("matrix.info")).equals(hashes.get("matrix")), DRIFT);
+            verifyMatrix(folder, Set.of("pcs"), hashes.size()-4);
+        }
     }
 
     private Path readSources(String stage) throws Exception {

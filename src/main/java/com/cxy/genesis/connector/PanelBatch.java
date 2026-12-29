@@ -71,7 +71,7 @@ final class PanelBatch {
     List<String> run(Cam cam, String session) throws Exception {
         Path file = dir.resolve("run.csh"), report = dir.resolve("result");
         Files.writeString(file,script + "VON\necho OK >> $report\n",US_ASCII,StandardOpenOption.CREATE_NEW);
-        check(session.matches("[\\w.-]+@[\\w.-]+") && session.equals(cam.run(dir,"WHO")), "CAM_SESSION_BUSY");
+        check(session.matches("[\\w.-]+@[\\w.-]+") && session.equals(cam.run(dir,"WHO")), "CAM_SESSION_CHANGED");
         check(cam.run(dir,session,"COM script_run,name=" + path(file) + ",params=").matches("0(?:\\s.*)?"),
                 "CAM_SCRIPT_FAILED");
         // 外层进程返回 0 时内部脚本可能仍在执行。缺少结束标记时禁止重放。
