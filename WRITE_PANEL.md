@@ -9,7 +9,7 @@
 1. 确保没有正在执行的任务，停止原有轮询进程。拉取连接器代码，使用 JDK 21 和 Maven 运行 `mvn test`。保留此前读通的 IDE 工作目录、账号、Gateway、会话、AI 地址和逻辑库标识。不要清理 `work-dir`，其中保留着生产取图回执。
 2. 核对本地 `<安装根目录>/sys/dblist`。当前支持一条数据库记录，PATH 对应安装目录下的 `fw`，ACCESS 为空。源位于 `fw/jobs`，Gateway 命令为同一安装下的 `e100/misc/gateway.exe`，工作目录使用无空格的英文路径。确认工作站可创建和保存新的测试 Job。
 3. 在本机 IDE 的 **Program arguments** 原有参数后追加 `--connector.genesis.panel-database=实际库名`，替换为 dblist 的 NAME 小写值。也可在原有 YAML 的 `connector.genesis` 下添加 `panel-database`。它和平台逻辑标识 `connector.library-ids` 分开配置。真实库名只保留在 Windows，不要提交。
-4. 仅保留一个已登录会话。关闭其他工程和源编辑器，不要让其他脚本或人员同时操作。用上述配置加 `--probe` 运行一次，应看到 `sessionReady=true` 和 `WRITE_PANEL`。探测只能确认会话和本机开关，实际库及权限会在导入时核对。
+4. 仅保留一个已登录会话，退出所有编辑器并关闭无关工程。符合第三节条件的历史拼板可以保留在工程列表中。导入期间不要让其他脚本或人员同时操作。用上述配置加 `--probe` 运行一次，应看到 `sessionReady=true` 和 `WRITE_PANEL`。探测只能确认会话和本机开关，实际库及权限会在导入时核对。
 5. 去掉 `--probe`，用原来的 IDE 启动配置常驻运行 `ConnectorApplication`，确认已在新版 AI 服务登记。演示结束后移除物理库参数并重启即可关闭回写。明文局域网演示仅限受控隔离环境。
 
 ## 二、页面操作与验收
@@ -34,6 +34,17 @@
 - 仅在第一步取图的工作站及原工作目录操作。连接器将原 `task-<readId>-1` 的 manifest 和 receipt 与本次全套 INFO 核对。写前查库、会话、目标重名和依赖，复制前重新检查目标矩阵及磁盘。编辑命令绑定本次打开的目标组。保存并重开后复核副本的板框、图元和刀具、两级片位和数量，以及源 INFO 和持久化文件摘要。
 - 工作目录下 `task-<导入任务号>-1` 留存片位、脚本、分阶段 result、INFO 和最终 receipt。不要外发客户图形、会话或库路径。回传排障信息时提供任务号、目标 Job、错误码和最后完成的阶段即可。
 
+### 查看历史拼板后继续导入
+
+查看上一张拼板后，退出所有 Step 编辑器即可尝试导入新方案。历史 Job 可以留在内存中。连接器只在首次扫描时识别候选，核验以下条件。
+
+- 在同一会话和物理库中，Job 名与一个且仅一个本地创建尝试匹配。任务目录、完整任务号、尝试号、`WRITE_PANEL` 成功回执、建库参数、排版文件和重开回读文件必须能相互核对。仅凭名称前缀、待核查回执或口头确认不能放行。
+- Job 和每个 Step 都必须返回 `gIS_CHANGED=no`，所有 Step 的编辑组均为 `-1`。组号 0 也属于占用。矩阵、Step 清单和回读数据须一致。创建时间不符、回读后又保存过或磁盘内容在导入过程中变化，均停止放行。
+- 写前和最终关闭前完整比对历史 PCS 的轮廓、各层图元、刀具，以及 SET、Panel 的回读记录。在中间各阶段核对 Job、矩阵和所有 Step，在写入脚本内再次检查编辑组。现场核验文件与落选源检查一起保存在相应的 `*-excluded` 子目录中。
+- 历史工程只接受状态查询和 INFO，不作为本次复制来源，也不执行打开、编辑、保存或关闭操作。连接器仍会自动关闭本次新建并验证成功的目标。导入期间请勿打开、关闭或编辑历史工程。
+
+历史验证资料不足时，先确认没有需要保存的修改，再在 Genesis 对相应的旧工程执行 `Close Job`。若本次已进入写入阶段，请先按下节处理，勿重复派单。
+
 ## 四、异常处理
 
 | 现象 | 处理 |
@@ -45,7 +56,9 @@
 | CAM_COMMAND_FAILED | 在本机日志按阶段和从零开始的序号定位命令。核对 result 中的 doneN、STATUS、READANS 和 run.csh 中的 startN。非零 STATUS 立即停下，原始应答仅留本机。 |
 | CAM_SCRIPT_INCOMPLETE 或 CAM_SCRIPT_TIMEOUT | 前者表示记录格式或顺序不完整，后者表示等待约 45 秒后仍无完整结束标记。先查脚本、弹窗及目标实际状态，严禁自动重放。 |
 | CAM_SESSION_CHANGED 或 CAM_JOB_OTHER_SESSION | 核对 Gateway WHO 只返回配置的会话，且打开列表中的工程均属于该会话。不要强制关闭他人编辑器。 |
-| CAM_OPEN_LIST_INVALID 或 CAM_UNRELATED_JOB_OPEN | 对照 `open.txt` 检查每行是否为工程名和会话名两列。请现场人员核实本次任务以外的工程，确认无未保存工作后再处理。 |
+| CAM_OPEN_LIST_INVALID 或 CAM_UNRELATED_JOB_OPEN | 检查 `open.txt` 中的工程名和会话名。无关 Job、历史回执缺失或不唯一、数据库或回读证据不符都会被拦截。 |
+| CAM_HISTORY_EDITOR_BUSY | 历史拼板仍有编辑器占用。按对应阶段的 result 和 run.csh 核对 Job 与 Step，在现场退出编辑器。 |
+| CAM_HISTORY_CHANGED | 历史拼板的加载状态、保存状态、矩阵、Step、图形或磁盘数据发生变化，或缺少状态字段。请现场核实，连接器不会自动关闭或保存该工程。 |
 | CAM_PCS_EDITOR_BUSY | 在相应阶段的 run.csh 与 result 中核对 editor_group 对应的行。-1 才表示未编辑，0 仍是有效编辑组。 |
 | CAM_TARGET_EDITOR_BUSY | 目标编辑组占用、组号变化或关页后的保存状态无法确认。保留锁和现场，核实编辑器及未保存的工作。禁止按旧组号强制关闭或重发写入。 |
 | CAM_TARGET_CLOSE_FAILED | 关闭后未得到 no，或最终打开列表与预期不符。核对目标 Job、对应阶段的 result 和 open.txt，按写入中断处理，勿重复派单。 |

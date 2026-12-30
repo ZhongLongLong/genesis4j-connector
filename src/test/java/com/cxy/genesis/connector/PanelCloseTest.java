@@ -16,6 +16,7 @@ import static org.mockito.Mockito.*;
 /** 单板、SET、Panel 各一份。只模拟文件回执，绝不执行生成的脚本。 */
 class PanelCloseTest {
     private static final String JOB = "aip_aabbccdd", READ = "aabbccdd-77ab-4b12-8cad-4d51b898cec0";
+    private static final String OLD = "aip_0123abcd", ID = "0123abcd-77ab-4b12-8cad-4d51b898cec1";
     private static final String ROWS = """
             set gROWname = (cmp sld drill)
             set gROWcontext = (board board board)
@@ -48,6 +49,10 @@ class PanelCloseTest {
     private final Map<String,String> groups = new HashMap<>();
     private boolean release, duplicate, dirty, changedAfterSave;
     private String overrideStage = "", overrideStep = "set_1", overrideGroup = "7";
+    private Path history;
+    private String historicalOwner = "cam@ws", busyStage = "", busyStep = "panel", changedInfo = "";
+    private String jobInfo = "set gIS_CHANGED = no\nset gSTEPS_LIST = (pcs_1 set_1 panel)\n";
+    private boolean late, disappeared;
 
     @BeforeEach void setup() throws Exception {
         Files.createDirectories(root.resolve("fw/jobs/board"));
@@ -103,14 +108,31 @@ class PanelCloseTest {
             String cmd = lines.get(n);
             if (!cmd.startsWith("COM ") && !cmd.startsWith("AUX ")) continue;
             String answer = "";
-            if (cmd.startsWith("COM info,")) {
+            if (cmd.contains(OLD)) {
+                // 历史工程只接受占用查询和 INFO，不能打开、编辑、保存或关闭。
+                if (cmd.equals("COM is_job_open,job=" + OLD)) answer = "yes";
+                else if (cmd.startsWith("COM editor_group,job=" + OLD + ",")) {
+                    assertEquals("if ( \"$READANS\" != \"-1\" ) exit 1",lines.get(n + 3));
+                    answer = busyStage.equals(stage) && cmd.endsWith("name=" + busyStep) ? "0" : "-1";
+                } else {
+                    assertTrue(cmd.startsWith("COM info,") && (cmd.contains(" -e " + OLD + "/")
+                            || cmd.endsWith("-t job -e " + OLD)),cmd);
+                    Path out = Path.of(cmd.split(",")[1].substring("out_file=".length()));
+                    Path key = dir.resolve(OLD).relativize(out);
+                    String data = key.endsWith("job.info") ? jobInfo : Files.readString(history.resolve("reopen").resolve(key));
+                    if (out.endsWith(changedInfo) && !changedInfo.isEmpty()) data += "modified";
+                    Files.writeString(out,data);
+                }
+            } else if (cmd.startsWith("COM info,")) {
                 assertFalse(last);
                 Path out = Path.of(cmd.split(",")[1].substring("out_file=".length()));
                 assertTrue(out.startsWith(dir));
                 Files.writeString(out,info(out,stage));
             } else if (cmd.startsWith("COM list_open_jobs,")) {
                 String owner = otherSession && stage.equals("close-gate") ? "other@ws" : "cam@ws";
+                boolean listed = history != null && !(late && stage.equals("before-scan")) && !(last && disappeared);
                 Files.writeString(dir.resolve("open.txt"),"board cam@ws\n" +
+                        (listed ? OLD + " " + historicalOwner + "\n" : "") +
                         (open || last && staleList ? JOB + " " + owner + "\n" : ""));
             } else if (cmd.startsWith("COM is_job_open,")) answer = open ? "yes" : "no";
             else if (cmd.startsWith("COM open_entity,")) {
@@ -160,7 +182,7 @@ class PanelCloseTest {
     private String info(Path out, String stage) {
         String parent = out.getParent().getFileName().toString();
         return switch (out.getFileName().toString()) {
-            case "jobs.info" -> "set gJOBS_LIST = (board " + (open ? JOB : "") + ")\n";
+            case "jobs.info" -> "set gJOBS_LIST = (board " + (history == null ? "" : OLD + " ") + (open ? JOB : "") + ")\n";
             case "matrix.info" -> parent.equals("board") ? MATRIX :
                     (stage.equals("create") ? "set gROWname = ()\n" : ROWS) +
                             "set gCOLstep_name = (" + String.join(" ",steps) + ")\n";
@@ -193,6 +215,133 @@ class PanelCloseTest {
         release = true;
         assertTrue(writer.execute().path("reopened").asBoolean());
         assertEquals(List.of("reopen","close"),closes);
+    }
+
+    private void previousPanel() throws Exception {
+        history = Files.createDirectory(root.resolve("task-" + ID + "-1"));
+        Files.createFile(history.resolve("create.attempt"));
+        Path folder = Files.createDirectories(root.resolve("fw/jobs/" + OLD + "/matrix"));
+        Files.writeString(folder.resolve("matrix"),"saved");
+        for (String step : List.of("pcs_1","set_1","panel"))
+            Files.writeString(Files.createDirectories(folder.getParent().resolve("steps/" + step)).resolve("stephdr"),step);
+        Files.writeString(Files.createDirectory(history.resolve("create")).resolve("run.csh"),
+                "COM create_entity,job=,is_fw=no,type=job,name=" + OLD + ",db=db,fw_type=form\n");
+        Files.writeString(history.resolve("layout.json"),"""
+                {"set_1":{"size":{"w":10,"h":10},"rows":[{"child":"pcs_1","x":0,"y":0,"w":10,"h":10,"angle":0}]},
+                 "panel":{"size":{"w":10,"h":10},"rows":[{"child":"set_1","x":0,"y":0,"w":10,"h":10,"angle":0}]}}
+                """);
+        Path saved = Files.createDirectory(history.resolve("reopen"));
+        Path pcs = Files.createDirectory(saved.resolve("pcs_1"));
+        Files.writeString(pcs.resolve("matrix.info"),ROWS + "set gCOLstep_name = (pcs_1 set_1 panel)\n");
+        Files.writeString(pcs.resolve("step.info"),PCS);
+        for (String k : List.of("profile","layer-0","layer-1","layer-2","tools-2"))
+            Files.writeString(pcs.resolve(k + ".info"),"feature");
+        for (String step : List.of("set_1","panel")) {
+            var file = saved.resolve(step + ".info");
+            Files.writeString(file,info(file,"reopen"));
+        }
+        Files.writeString(saved.resolve("result"),"BEGIN\nOK\n");
+        Files.writeString(history.resolve("receipt.json"),object().put("taskId",ID).put("attemptNo",1)
+                .put("operation","WRITE_PANEL").put("status","SUCCEEDED").put("receiptId","old-receipt").toString());
+    }
+
+    private void preflightFails(String code) {
+        assertEquals(code,assertThrows(Fault.class,writer::execute).getMessage());
+        assertFalse(stages.contains("create"));
+        assertTrue(Files.notExists(root.resolve("create.attempt")));
+        assertTrue(Files.notExists(root.resolve("panel-write.lock")));
+        assertTrue(closes.isEmpty());
+    }
+
+    @Test void retainedPanelSurvivesBothCloses() throws Exception {
+        previousPanel();
+        assertTrue(writer.execute().path("reopened").asBoolean());
+        assertEquals(List.of("reopen","close"),closes);
+        assertTrue(Files.readString(root.resolve("close/open.txt")).contains(OLD));
+        assertTrue(Files.notExists(root.resolve("panel-write.lock")));
+        assertTrue(Files.isRegularFile(root.resolve("close-gate-excluded/" + OLD + "/pcs_1/tools-2.info")));
+    }
+
+    @ParameterizedTest @ValueSource(strings={"pcs_1","set_1","panel"})
+    void anyHistoricalEditorIncludingZeroBlocks(String step) throws Exception {
+        previousPanel();
+        busyStage = "before-gate-excluded";
+        busyStep = step;
+        preflightFails("CAM_HISTORY_EDITOR_BUSY");
+    }
+
+    @ParameterizedTest @ValueSource(strings={"matrix.info","profile.info","layer-0.info","tools-2.info","panel.info","step.info"})
+    void driftInHistoricalDataBlocks(String key) throws Exception {
+        previousPanel();
+        changedInfo = key;
+        preflightFails("CAM_HISTORY_CHANGED");
+    }
+
+    @ParameterizedTest @ValueSource(strings={"missing","ambiguous","wrong-id","wrong-attempt","wrong-operation",
+            "unconfirmed","wrong-db","missing-layer","dirty","bad-layout","incomplete"})
+    void untrustedHistoryIsNotAnExceptionToOpenList(String kind) throws Exception {
+        previousPanel();
+        var receipt = history.resolve("receipt.json");
+        var r = read(receipt);
+        switch (kind) {
+            case "missing" -> Files.delete(receipt);
+            case "ambiguous" -> Files.createFile(Files.createDirectory(root.resolve("task-" + ID + "-2")).resolve("create.attempt"));
+            case "wrong-id" -> Files.writeString(receipt,r.put("taskId",READ).toString());
+            case "wrong-attempt" -> Files.writeString(receipt,r.put("attemptNo",2).toString());
+            case "wrong-operation" -> Files.writeString(receipt,r.put("operation","READ_PCS").toString());
+            case "unconfirmed" -> Files.writeString(receipt,r.put("status","WAITING_OPERATOR").toString());
+            case "wrong-db" -> Files.writeString(history.resolve("create/run.csh"),"db=other");
+            case "missing-layer" -> Files.delete(history.resolve("reopen/pcs_1/layer-0.info"));
+            case "dirty" -> Files.writeString(history.resolve("reopen/pcs_1/step.info"),PCS.replace("= no","= yes"));
+            case "bad-layout" -> Files.writeString(history.resolve("layout.json"),"{}");
+            case "incomplete" -> Files.writeString(history.resolve("reopen/result"),"BEGIN\n");
+        }
+        preflightFails("CAM_UNRELATED_JOB_OPEN");
+    }
+
+    @Test void anotherSessionCannotRetainPanel() throws Exception {
+        previousPanel();
+        historicalOwner = "someone@else";
+        preflightFails("CAM_JOB_OTHER_SESSION");
+    }
+
+    @Test void savedAfterVerificationNotTrusted() throws Exception {
+        previousPanel();
+        Files.setLastModifiedTime(root.resolve("fw/jobs/" + OLD + "/matrix/matrix"),
+                java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 10_000));
+        preflightFails("CAM_UNRELATED_JOB_OPEN");
+    }
+
+    @ParameterizedTest @ValueSource(strings={"","set gIS_CHANGED = yes\nset gSTEPS_LIST = (pcs_1 set_1 panel)\n",
+            "set gIS_CHANGED = no\nset gSTEPS_LIST = (pcs_1 set_1 panel extra)\n"})
+    void onlyCleanJobsWithExactlyTheRecordedStepsCanStayLoaded(String data) throws Exception {
+        previousPanel();
+        jobInfo = data;
+        preflightFails("CAM_HISTORY_CHANGED");
+    }
+
+    @Test void missingPersistedStepNotTrusted() throws Exception {
+        previousPanel();
+        Files.delete(root.resolve("fw/jobs/" + OLD + "/steps/panel/stephdr"));
+        preflightFails("CAM_UNRELATED_JOB_OPEN");
+    }
+
+    @Test void noNewHistoryAfterScan() throws Exception {
+        previousPanel();
+        late = true;
+        preflightFails("CAM_UNRELATED_JOB_OPEN");
+    }
+
+    @Test void historicalEditorAppearsJustBeforeFinalClose() throws Exception {
+        previousPanel();
+        busyStage = "close";
+        blocked("CAM_HISTORY_EDITOR_BUSY",false);
+    }
+
+    @Test void historyMustStillBeListedAfterClose() throws Exception {
+        previousPanel();
+        disappeared = true;
+        blocked("CAM_HISTORY_CHANGED",true);
     }
 
     private void blockedBeforeReopen() {
