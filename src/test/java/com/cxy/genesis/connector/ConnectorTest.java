@@ -197,6 +197,39 @@ class ConnectorTest {
         assertEquals(1, reports.get());
     }
 
+    @Test void desktopStopDrainsClaimAlreadyInFlightWithoutTakingAnother() {
+        var poller = new Poller(station, api);
+        var claims = new AtomicInteger();
+        server.createContext("/tasks/claim", exchange -> {
+            try (exchange) {
+                claims.incrementAndGet();
+                poller.stop();
+                send(exchange,200,task());
+            } catch (Exception e) {
+                mockError = e;
+            }
+        });
+        assertTimeoutPreemptively(Duration.ofSeconds(15), () -> poller.serve(false));
+        assertEquals(1,claims.get());
+        assertEquals(1,reports.get());
+        assertTrue(Files.exists(root.resolve("task-t1-1/receipt.json")));
+        assertEquals("SUCCEEDED",poller.status().lastResult());
+    }
+
+    @Test void desktopReportsRealRegistrationAndWriteLock() throws Exception {
+        empty = true;
+        var poller = new Poller(station, api);
+        assertFalse(poller.status().connected());
+        assertFalse(poller.tick(false));
+        assertTrue(poller.status().registered());
+        assertTrue(poller.status().ready());
+        assertFalse(poller.status().writable());
+        Files.createFile(station.panelLock());
+        assertFalse(poller.tick(false));
+        assertFalse(poller.status().registered());
+        assertEquals("CAM_PANEL_LOCKED",poller.status().problem());
+    }
+
     @Test void lanDemoIsLimitedToLocalDemoEndpoint() {
         String url = "http://192.168.1.10:20010/api/ai/genesis-demo/v1";
         demo(url).validate(true);

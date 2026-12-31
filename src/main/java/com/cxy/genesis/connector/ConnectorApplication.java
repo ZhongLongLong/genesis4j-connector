@@ -24,6 +24,14 @@ public class ConnectorApplication {
     private static final Logger log = LoggerFactory.getLogger(ConnectorApplication.class);
 
     public static void main(String[] args) {
+        if (List.of(args).contains("--desktop-check")) {
+            DesktopApp.selfCheck();
+            return;
+        }
+        if (Boolean.getBoolean("genesis.desktop") || List.of(args).contains("--desktop")) {
+            DesktopApp.launch();
+            return;
+        }
         try (var context = SpringApplication.run(ConnectorApplication.class, args)) {
             start(context.getBean(Station.class), context.getBean(ApplicationArguments.class));
         } catch (Exception e) {
@@ -40,12 +48,7 @@ public class ConnectorApplication {
         boolean offline = args.containsOption("probe") || args.containsOption("read") || args.containsOption("preview");
         station.validate(!offline);
         check(!station.lanDemo() || !args.containsOption("activate"), "LAN_DEMO_DISABLED_ACTIVATION");
-        Files.createDirectories(station.root());
-        // 锁跟随打开的文件通道。工作目录还保存了待对账任务，两个进程共用它可能重复执行或覆盖进度。
-        // 判断占用看能否拿到锁，文件本身在进程退出后仍可能存在。
-        try (var channel = FileChannel.open(station.root().resolve("station.lock"), StandardOpenOption.CREATE,
-                StandardOpenOption.WRITE); var lock = channel.tryLock()) {
-            check(lock != null, "STATION_ALREADY_RUNNING");
+        exclusive(station.root(), () -> {
             if (args.containsOption("activate")) {
                 Device.activate(station);
                 log.info("设备已激活，请使用同一 Windows 账户启动连接器");
@@ -56,6 +59,21 @@ public class ConnectorApplication {
                 CamApi api = new CamApi(station, station.lanDemo() ? null : Device.load(station));
                 new Poller(station, api).serve(args.containsOption("once"));
             }
+        });
+    }
+
+    @FunctionalInterface
+    interface Work { void run() throws Exception; }
+
+    // 桌面和命令行必须共用同一把工作目录锁，文件存在不代表进程仍持有锁。
+    static void exclusive(Path root, Work work) throws Exception {
+        Files.createDirectories(root);
+        try (var channel = FileChannel.open(root.resolve("station.lock"), StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS); var lock = channel.tryLock()) {
+            check(lock != null, "STATION_ALREADY_RUNNING");
+            work.run();
+        } catch (java.nio.channels.OverlappingFileLockException e) {
+            throw new Fault("STATION_ALREADY_RUNNING");
         }
     }
 

@@ -23,6 +23,9 @@ final class Poller {
     // 心跳与轮询共享最新的探测结果。探测完成后整体替换，避免心跳读到只填了一半的状态。
     private volatile ObjectNode availability = object().put("sessionReady", false);
     private volatile boolean registered;
+    private volatile boolean connected, stopping, refresh;
+    private volatile String problem = "";
+    private final Semaphore wake = new Semaphore(0);
     private String profile;
     private Instant nextProbe = Instant.MIN;
 
@@ -42,6 +45,30 @@ final class Poller {
                 && ("UNKNOWN".equals(status.path("seatStatus").asText()) || status.path("seatAvailable").asBoolean(false));
     }
 
+    record Status(boolean connected, boolean ready, boolean registered, boolean writable,
+                  String phase, String lastResult, String problem) {}
+
+    Status status() {
+        var camStatus = availability;
+        var task = runner.status();
+        boolean write = camStatus.path("operations").valueStream().anyMatch(v -> Task.WRITE.equals(v.asText()));
+        String code = camStatus.path("code").asText("");
+        return new Status(connected, ready(camStatus), registered, registered && write,
+                task.path("phase").asText(), task.path("lastResult").asText(),
+                problem.isEmpty() || code.equals("CAM_PANEL_LOCKED") ? code : problem);
+    }
+
+    // 唤醒空闲轮询即可，绝不通过 interrupt 结束正在执行的 Gateway 脚本。
+    void stop() {
+        stopping = true;
+        wake.release();
+    }
+
+    void checkConnection() {
+        refresh = true;
+        wake.release();
+    }
+
     /** 常驻时处理完一单立即尝试下一单。空闲或出错时再等待，避免空转。单次模式始终只执行一轮。 */
     void serve(boolean once) throws Exception {
         try (var timer = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory())) {
@@ -50,22 +77,33 @@ final class Poller {
                     heartbeat();
                 } catch (Exception e) {
                     registered = false;
+                    connected = false;
+                    problem = reason(e);
                     if (!timer.isShutdown()) log.warn("设备心跳失败 {}", reason(e));
                 }
             }, 30, 30, TimeUnit.SECONDS);
             try {
-                do {
+                while (!stopping) {
                     try {
-                        if (tick(once)) continue;
+                        if (refresh) {
+                            refresh = false;
+                            registered = false;
+                            nextProbe = Instant.MIN;
+                        }
+                        if (tick(once) && !once) continue;
                     } catch (Exception e) {
                         if (once) throw e;
                         // 某个任务失去租约时，TaskRunner 会中断当前线程。清除中断标记，让常驻进程还能休眠并进行下一轮对账。
                         Thread.interrupted();
                         registered = false;
+                        connected = false;
+                        problem = reason(e);
+                        nextProbe = Instant.MIN;
                         log.warn("本轮暂停 {}", reason(e));
                     }
-                    if (!once) Thread.sleep(station.pollInterval());
-                } while (!once);
+                    if (once) break;
+                    wake.tryAcquire(station.pollInterval().toMillis(), TimeUnit.MILLISECONDS);
+                }
             } finally {
                 timer.shutdownNow();
             }
@@ -79,6 +117,7 @@ final class Poller {
         body.setAll(runner.status());
         var reply = api.post("/connectors/" + station.id() + "/heartbeat", body);
         check(reply.path("enabled").asBoolean(), "DEVICE_DISABLED");
+        connected = true;
     }
 
     private static String version() {
@@ -115,6 +154,7 @@ final class Poller {
             nextProbe = Instant.now().plusSeconds(30);
             if (changed || !registered) {
                 heartbeat();
+                problem = "";
                 registered = false;
                 if (ready(probe)) {
                     var body = station.identity().put("version", version()).put("entryRef", station.genesis().entryRef())
@@ -132,6 +172,6 @@ final class Poller {
                 }
             }
         }
-        return registered && runner.claim(profile, availability.path("operations"));
+        return !stopping && registered && runner.claim(profile, availability.path("operations"));
     }
 }

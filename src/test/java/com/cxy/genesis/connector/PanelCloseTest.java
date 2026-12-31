@@ -55,6 +55,7 @@ class PanelCloseTest {
     private boolean late, disappeared;
 
     @BeforeEach void setup() throws Exception {
+        root = root.toRealPath();
         Files.createDirectories(root.resolve("fw/jobs/board"));
         Files.createDirectory(root.resolve("sys"));
         Files.writeString(root.resolve("sys/dblist"),"dbs {name=db path=" +
@@ -219,7 +220,9 @@ class PanelCloseTest {
 
     private void previousPanel() throws Exception {
         history = Files.createDirectory(root.resolve("task-" + ID + "-1"));
-        Files.createFile(history.resolve("create.attempt"));
+        Path attempt = Files.createFile(history.resolve("create.attempt"));
+        // 模拟先发起写入、再建工程。部分文件系统的创建时间精度低于修改时间。
+        Files.setLastModifiedTime(attempt, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 5000));
         Path folder = Files.createDirectories(root.resolve("fw/jobs/" + OLD + "/matrix"));
         Files.writeString(folder.resolve("matrix"),"saved");
         for (String step : List.of("pcs_1","set_1","panel"))

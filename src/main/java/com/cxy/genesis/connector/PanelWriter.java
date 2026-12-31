@@ -129,10 +129,19 @@ final class PanelWriter {
         return hashes;
     }
 
-    private Set<String> library() throws Exception {
+    // 安装向导仅展示与写入前检查相同的单库。识别库名不代表用户授权写入。
+    static String databaseName(Path root) throws Exception {
+        Path jobs = root.resolve("fw/jobs");
         var text = Files.readString(root.resolve("sys/dblist"),ISO_8859_1).toLowerCase(Locale.ROOT).replaceAll("\\s","");
         String path = jobs.getParent().toString().replace('\\','/').toLowerCase(Locale.ROOT);
-        check(text.equals("dbs{name=" + database + "path=" + path + "access=}") && jobs.toRealPath().equals(jobs), DATABASE);
+        var match = java.util.regex.Pattern.compile("dbs\\{name=([a-z0-9_]{1,31})path=" +
+                java.util.regex.Pattern.quote(path) + "access=\\}").matcher(text);
+        check(match.matches() && Files.isDirectory(jobs) && jobs.toRealPath().equals(jobs), DATABASE);
+        return match.group(1);
+    }
+
+    private Set<String> library() throws Exception {
+        check(database.equals(databaseName(root)), DATABASE);
         var names = new TreeSet<String>();
         try (var dirs = Files.list(jobs)) {
             dirs.filter(Files::isDirectory).forEach(p -> names.add(p.getFileName().toString()));

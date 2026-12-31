@@ -21,6 +21,7 @@ class PanelPreflightTest {
     private PanelWriter writer;
 
     @BeforeEach void setup() throws Exception {
+        root = root.toRealPath();
         Files.createDirectories(root.resolve("sys"));
         Files.writeString(root.resolve("sys/dblist"),"dbs {name=db path=" +
                 root.resolve("fw").toString().replace('\\','/') + " access=}");

@@ -32,7 +32,8 @@ final class Cam {
                 var sessions = Arrays.stream(who.split("\\s+"))
                         .filter(s -> s.matches("[\\w.-]+@[\\w.-]+")).toList();
                 boolean ready = config.session() != null && sessions.contains(config.session());
-                status = object().put("sessionReady", ready).put("seatStatus", "UNKNOWN").putPOJO("sessions", sessions);
+                status = object().put("sessionReady", ready).put("seatStatus", "UNKNOWN");
+                status.set("sessions", JSON.valueToTree(sessions));
                 status.putArray("operations").add("READ_PCS").add(Task.PREVIEW);
                 if (config.panelEnabled() && ready && sessions.size() == 1 && Files.notExists(station.panelLock()))
                     status.withArray("operations").add(Task.WRITE);

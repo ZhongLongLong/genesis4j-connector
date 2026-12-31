@@ -37,12 +37,17 @@ final class Device {
 
     /** 首次激活应在将来运行连接器的 Windows 账户下，从交互式终端输入一次性码。 */
     static void activate(Station s) throws Exception {
-        byte[] entropy = binding(s);
         var console = System.console();
         check(console != null, "USE_INTERACTIVE_CONSOLE");
-        char[] code = console.readPassword("请输入主平台的一次性激活码 > ");
+        activate(s, console.readPassword("请输入拼板助手的一次性激活码 > "));
+    }
+
+    // 桌面版不经命令行、配置文件或日志传递激活码。
+    static void activate(Station s, char[] code) throws Exception {
         check(code != null && code.length > 0, "MISSING_ACTIVATION_CODE");
         try {
+            check(!s.lanDemo(), "LAN_DEMO_DISABLED_ACTIVATION");
+            byte[] entropy = binding(s);
             ObjectNode credentials = new CamApi(s, null).activate(new String(code)).tokenRequest();
             // 临时明文字节仅用于交给 DPAPI 加密。无论写入是否成功，finally 都会清空这块缓冲区。
             byte[] clear = JSON.writeValueAsBytes(credentials);

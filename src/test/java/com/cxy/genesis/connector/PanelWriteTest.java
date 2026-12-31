@@ -148,6 +148,7 @@ class PanelWriteTest {
     }
 
     @Test void readOnlyByDefaultAndNeverWritesAnExistingOrArbitraryTarget() throws Exception {
+        dir = dir.toRealPath();
         var command = List.of(dir.resolve("e100/misc/gateway.exe").toString());
         assertFalse(new Station.Genesis(Station.Mode.GATEWAY,"cam",command,"t@a",null).panelEnabled());
         var config = new Station.Genesis(Station.Mode.GATEWAY,"cam",command,"t@a",null,"db");
